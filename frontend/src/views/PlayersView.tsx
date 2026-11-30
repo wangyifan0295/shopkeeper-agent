@@ -16,7 +16,7 @@ import { Pagination } from "../components/Pagination";
 import { SearchInput } from "../components/SearchInput";
 import { WinRate } from "../components/WinRate";
 import { fetchPlayersPage } from "../lib/statsApi";
-import { cn } from "../lib/format";
+import { cn, formatSeasonLabel } from "../lib/format";
 import type { PlayersPage, PlayerSortBy, SortOrder } from "../types/stats";
 
 const PAGE_SIZE = 20;
@@ -39,11 +39,12 @@ const SORTABLE_COLUMNS: Array<{ key: PlayerSortBy; label: string; defaultOrder: 
 ];
 
 type PlayersViewProps = {
+  season: string;
   onSelectPlayer: (player: string) => void;
   headerExtra?: ReactNode;
 };
 
-export function PlayersView({ onSelectPlayer, headerExtra }: PlayersViewProps) {
+export function PlayersView({ season, onSelectPlayer, headerExtra }: PlayersViewProps) {
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [minMatches, setMinMatches] = useState(0);
@@ -62,15 +63,16 @@ export function PlayersView({ onSelectPlayer, headerExtra }: PlayersViewProps) {
     return () => clearTimeout(timer);
   }, [search]);
 
-  // 筛选或排序变化时回到第 1 页，避免停留在越界页码
+  // 赛季、筛选或排序变化时回到第 1 页，避免停留在越界页码
   useEffect(() => {
     setPage(1);
-  }, [debouncedSearch, minMatches, sortBy, order]);
+  }, [season, debouncedSearch, minMatches, sortBy, order]);
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
     fetchPlayersPage({
+      season,
       search: debouncedSearch,
       minMatches,
       sortBy,
@@ -93,7 +95,7 @@ export function PlayersView({ onSelectPlayer, headerExtra }: PlayersViewProps) {
     return () => {
       cancelled = true;
     };
-  }, [debouncedSearch, minMatches, sortBy, order, page, refreshKey]);
+  }, [season, debouncedSearch, minMatches, sortBy, order, page, refreshKey]);
 
   const totalPages = data ? Math.max(1, Math.ceil(data.total / data.page_size)) : 1;
   const hasFilter = debouncedSearch !== "" || minMatches > 0;
@@ -141,7 +143,7 @@ export function PlayersView({ onSelectPlayer, headerExtra }: PlayersViewProps) {
         <div className="flex items-baseline gap-3">
           <h1 className="font-display text-lg">选手榜</h1>
           <p className="label hidden sm:block">
-            按{activeSortLabel}
+            {formatSeasonLabel(season)} · 按{activeSortLabel}
             {sortDirectionLabel}
           </p>
         </div>
@@ -233,7 +235,7 @@ export function PlayersView({ onSelectPlayer, headerExtra }: PlayersViewProps) {
                               清除筛选
                             </button>
                           ) : (
-                            <p className="label mt-2">数仓里还没有对局数据</p>
+                            <p className="label mt-2">{formatSeasonLabel(season)}暂未收录对局数据</p>
                           )}
                         </td>
                       </tr>

@@ -16,11 +16,13 @@ import {
   type ECElementEvent,
   type EChartsCoreOption,
 } from "../lib/echarts";
-import { cn } from "../lib/format";
+import { cn, formatSeasonLabel } from "../lib/format";
 import { fetchDashboard, fetchLords } from "../lib/statsApi";
 import type { DashboardData } from "../types/stats";
 
 type DashboardViewProps = {
+  season: string;
+  onSwitchSeason?: (season: string) => void;
   onSelectPlayer: (player: string) => void;
   onSelectLord: (lord: string) => void;
   onBrowseFactionMatches: (faction: string) => void;
@@ -44,6 +46,8 @@ function formatDelta(delta: number) {
 }
 
 export function DashboardView({
+  season,
+  onSwitchSeason,
   onSelectPlayer,
   onSelectLord,
   onBrowseFactionMatches,
@@ -56,12 +60,13 @@ export function DashboardView({
 
   useEffect(() => {
     let cancelled = false;
-    fetchDashboard()
+    setData(null);
+    fetchDashboard(season)
       .then(async (result) => {
         let lords = result.lords;
         if (!Array.isArray(lords) || lords.length === 0) {
           try {
-            const lordsRes = await fetchLords();
+            const lordsRes = await fetchLords(season);
             lords = lordsRes.rows;
           } catch {
             lords = [];
@@ -78,7 +83,7 @@ export function DashboardView({
     return () => {
       cancelled = true;
     };
-  }, [refreshKey]);
+  }, [season, refreshKey]);
 
   const topPlayer = data?.hot_players[0] ?? null;
 
@@ -453,7 +458,7 @@ export function DashboardView({
       <header className="flex h-14 shrink-0 items-center justify-between border-b border-rule bg-sidebar px-4 lg:px-6">
         <div className="flex items-baseline gap-3">
           <h1 className="font-display text-lg">数据大盘</h1>
-          <p className="label hidden sm:block">万象大赛赛季总览</p>
+          <p className="label hidden sm:block">{formatSeasonLabel(season)} · 万象大赛总览</p>
         </div>
         <div className="flex shrink-0 items-center gap-3">
           {data?.overview.latest_date && (
@@ -486,6 +491,33 @@ export function DashboardView({
               <div className="well p-6">
                 <span className="skeleton block h-80 w-full" />
               </div>
+            </div>
+          ) : data.overview.matches === 0 ? (
+            <div className="well py-20 text-center">
+              <p className="font-display text-xl text-ink">
+                {formatSeasonLabel(season)}暂未收录对局数据
+              </p>
+              <p className="mx-auto mt-2 max-w-md text-sm text-muted">
+                该赛季尚未开赛或尚未导入对局记录。新赛季对局按开赛时间导入数仓后，此处将自动生成战报与图表。
+              </p>
+              {onSwitchSeason && season.toLowerCase() !== "s1" && (
+                <div className="mt-6 flex items-center justify-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => onSwitchSeason("S1")}
+                    className="btn btn-primary"
+                  >
+                    查看 S1 赛季数据
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onSwitchSeason("all")}
+                    className="btn btn-quiet"
+                  >
+                    查看全部赛季汇总
+                  </button>
+                </div>
+              )}
             </div>
           ) : (
             <>

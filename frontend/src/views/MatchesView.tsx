@@ -21,13 +21,14 @@ import { ErrorBanner } from "../components/ErrorBanner";
 import { FilterSelect } from "../components/FilterSelect";
 import { SearchInput } from "../components/SearchInput";
 import { fetchMatchesPage } from "../lib/statsApi";
-import { cn } from "../lib/format";
+import { cn, formatSeasonLabel } from "../lib/format";
 import type { MatchPlayerRow, MatchRow, MatchesPage } from "../types/stats";
 
 const DAYS_PER_BATCH = 7;
 const SKELETON_GROUPS = 3;
 
 type MatchesViewProps = {
+  season: string;
   /** 选手详情"查看对局"带来的预置选手筛选 */
   presetSearch?: string;
   /** 棋手详情"查看对局"带来的预置棋手筛选 */
@@ -71,6 +72,7 @@ function placeTone(place: number) {
 }
 
 export function MatchesView({
+  season,
   presetSearch,
   presetLord,
   presetFaction,
@@ -119,13 +121,19 @@ export function MatchesView({
     return () => clearTimeout(timer);
   }, [search]);
 
-  // 筛选条件或手动重试变化时，从最近 7 个完整比赛日重新加载
+  // 切换赛季时清空单日锁定，避免旧赛季某一天在新赛季无记录造成空列表误解
+  useEffect(() => {
+    setMatchDate("");
+  }, [season]);
+
+  // 赛季、筛选条件或手动重试变化时，从最近 7 个完整比赛日重新加载
   useEffect(() => {
     const seq = ++requestSeqRef.current;
     setLoading(true);
     setLoadingMore(false);
 
     fetchMatchesPage({
+      season,
       search: debouncedSearch,
       faction,
       lord,
@@ -151,7 +159,7 @@ export function MatchesView({
           setLoading(false);
         }
       });
-  }, [debouncedSearch, faction, lord, slotHour, matchDate, refreshKey]);
+  }, [season, debouncedSearch, faction, lord, slotHour, matchDate, refreshKey]);
 
   const loadMoreDays = () => {
     if (loading || loadingMore || !meta || meta.remaining_days <= 0) return;
@@ -159,6 +167,7 @@ export function MatchesView({
     setLoadingMore(true);
 
     fetchMatchesPage({
+      season,
       search: debouncedSearch,
       faction,
       lord,
@@ -420,6 +429,9 @@ export function MatchesView({
             className="flex cursor-pointer flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3 text-sm focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus"
           >
             <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5">
+              {season.toLowerCase() === "all" && match.season && (
+                <span className="chip-accent">{match.season}</span>
+              )}
               {match.banned_faction ? (
                 <span className="pill-tag">禁 {match.banned_faction}</span>
               ) : (
@@ -504,7 +516,9 @@ export function MatchesView({
       <header className="flex h-14 shrink-0 items-center justify-between border-b border-rule bg-sidebar px-4 lg:px-6">
         <div className="flex items-baseline gap-3">
           <h1 className="font-display text-lg">对局记录</h1>
-          <p className="label hidden sm:block">按日期分组 · 小时时间轴倒序</p>
+          <p className="label hidden sm:block">
+            {formatSeasonLabel(season)} · 按日期分组 · 小时时间轴倒序
+          </p>
         </div>
         <div className="flex shrink-0 items-center gap-3">
           <p className="label num">
@@ -647,7 +661,7 @@ export function MatchesView({
                       清除筛选
                     </button>
                   ) : (
-                    <p className="label mt-2">数仓里还没有对局数据</p>
+                    <p className="label mt-2">{formatSeasonLabel(season)}暂未收录对局数据</p>
                   )}
                 </div>
               ) : (

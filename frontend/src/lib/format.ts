@@ -33,3 +33,16 @@ export function toClipboardText(value: unknown) {
   if (typeof value === "string") return value;
   return JSON.stringify(value, null, 2);
 }
+
+export function normalizeSeason(raw?: string | null, fallback = "S1"): string {
+  const cleaned = (raw ?? "").trim();
+  if (!cleaned) return fallback;
+  if (cleaned.toLowerCase() === "all") return "all";
+  return cleaned.toUpperCase();
+}
+
+export function formatSeasonLabel(season?: string | null): string {
+  const normalized = normalizeSeason(season);
+  if (normalized === "all") return "全部赛季";
+  return `${normalized} 赛季`;
+}

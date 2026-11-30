@@ -11,6 +11,7 @@ import type { AgentEvent } from "../types/agent";
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL?.replace(/\/$/, "") ?? "";
 
 type QueryOptions = {
+  season?: string;
   onEvent: (event: AgentEvent) => void;
   // 把 agent 实例回传给调用方，用于中断当前运行
   onAgent?: (agent: HttpAgent) => void;
@@ -21,8 +22,9 @@ function makeId() {
 }
 
 export async function runAgUiQuery(query: string, options: QueryOptions) {
-  // 后端不保存会话状态，每次查询创建独立 agent，threadId 由客户端生成
-  const agent = new HttpAgent({ url: `${API_BASE_URL}/api/agui/query` });
+  // 后端不保存会话状态，每次查询创建独立 agent，并通过查询串携带当前工作台选定赛季
+  const querySuffix = options.season ? `?season=${encodeURIComponent(options.season)}` : "";
+  const agent = new HttpAgent({ url: `${API_BASE_URL}/api/agui/query${querySuffix}` });
 
   // 订阅标准事件并翻译成应用内部的统一事件
   const subscriber: AgentSubscriber = {

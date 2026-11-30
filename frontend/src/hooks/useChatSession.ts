@@ -22,10 +22,12 @@ function upsertStep(steps: StepState[] = [], event: Extract<AgentEvent, { type: 
   return next;
 }
 
-export function useChatSession() {
+export function useChatSession(season = "S1") {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [draft, setDraft] = useState("");
   const [isStreaming, setIsStreaming] = useState(false);
+  const seasonRef = useRef(season);
+  seasonRef.current = season;
 
   // 持有当前 HttpAgent 实例，停止按钮通过它中断请求
   const activeAgentRef = useRef<HttpAgent | null>(null);
@@ -114,6 +116,7 @@ export function useChatSession() {
 
     try {
       await runAgUiQuery(query, {
+        season: seasonRef.current,
         onEvent,
         onAgent: (agent) => {
           activeAgentRef.current = agent;

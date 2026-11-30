@@ -9,7 +9,7 @@ import { ErrorBanner } from "../components/ErrorBanner";
 import { SearchInput } from "../components/SearchInput";
 import { WinRate } from "../components/WinRate";
 import { fetchLords } from "../lib/statsApi";
-import { cn } from "../lib/format";
+import { cn, formatSeasonLabel } from "../lib/format";
 import type { LordStatRow, SortOrder } from "../types/stats";
 
 type LordSortBy = "matches" | "win_rate" | "top3_rate" | "avg_place";
@@ -29,11 +29,12 @@ function rankClass(rank: number) {
 }
 
 type LordsViewProps = {
+  season: string;
   onSelectLord: (lord: string) => void;
   headerExtra?: ReactNode;
 };
 
-export function LordsView({ onSelectLord, headerExtra }: LordsViewProps) {
+export function LordsView({ season, onSelectLord, headerExtra }: LordsViewProps) {
   const [rows, setRows] = useState<LordStatRow[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
@@ -43,7 +44,7 @@ export function LordsView({ onSelectLord, headerExtra }: LordsViewProps) {
 
   useEffect(() => {
     let cancelled = false;
-    fetchLords()
+    fetchLords(season)
       .then((result) => {
         if (!cancelled) {
           setRows(result.rows);
@@ -56,7 +57,7 @@ export function LordsView({ onSelectLord, headerExtra }: LordsViewProps) {
     return () => {
       cancelled = true;
     };
-  }, [refreshKey]);
+  }, [season, refreshKey]);
 
   const toggleSort = (column: LordSortBy, defaultOrder: SortOrder) => {
     if (sortBy === column) {
@@ -123,7 +124,7 @@ export function LordsView({ onSelectLord, headerExtra }: LordsViewProps) {
         <div className="flex items-baseline gap-3">
           <h1 className="font-display text-lg">棋手榜</h1>
           <p className="label hidden sm:block">
-            按{activeSortLabel}
+            {formatSeasonLabel(season)} · 按{activeSortLabel}
             {sortDirectionLabel}
           </p>
         </div>

@@ -9,16 +9,18 @@ import { Composer } from "../components/Composer";
 import { EmptyState } from "../components/EmptyState";
 import { MessageBubble } from "../components/MessageBubble";
 import { examples } from "../lib/examples";
+import { formatSeasonLabel } from "../lib/format";
 import type { ChatSession } from "../hooks/useChatSession";
 
 const BOTTOM_THRESHOLD = 80;
 
 type ChatViewProps = {
   chat: ChatSession;
+  season: string;
   headerExtra?: ReactNode;
 };
 
-export function ChatView({ chat, headerExtra }: ChatViewProps) {
+export function ChatView({ chat, season, headerExtra }: ChatViewProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const isNearBottomRef = useRef(true);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
@@ -59,7 +61,7 @@ export function ChatView({ chat, headerExtra }: ChatViewProps) {
       <header className="flex h-14 shrink-0 items-center justify-between border-b border-rule bg-sidebar px-4 lg:px-6">
         <div className="min-w-0">
           <p className="truncate text-sm font-semibold text-ink">智能数据分析 Agent</p>
-          <p className="label truncate text-xs">AG-UI 协议 / LangGraph</p>
+          <p className="label truncate text-xs">{formatSeasonLabel(season)} · AG-UI 协议 / LangGraph</p>
         </div>
         <div className="flex shrink-0 items-center gap-2">
           <button

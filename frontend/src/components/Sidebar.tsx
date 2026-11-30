@@ -1,7 +1,6 @@
 /**
- * 侧栏导航组件
- * 工作台外壳：衬线字标 + 视图导航（对话 / 选手榜 / 棋手榜 / 对局记录）
- * + 对话专属新会话按钮 + 底部极简数仓概况区。
+ * 侧栏导航组件（PC 桌面端）
+ * 工作台外壳：品牌字标 + 6 大核心视图导航 + 对话专属新会话按钮 + 底部实时联动数仓概况区。
  */
 import {
   BarChart3,
@@ -12,7 +11,7 @@ import {
   Users,
   type LucideIcon,
 } from "lucide-react";
-import { cn } from "../lib/format";
+import { cn, formatSeasonLabel } from "../lib/format";
 import type { ChatSession } from "../hooks/useChatSession";
 import type { StatsOverview } from "../types/stats";
 import type { AppView, NavView } from "../types/view";
@@ -28,12 +27,19 @@ const NAV_ITEMS: Array<{ view: NavView; label: string; icon: LucideIcon }> = [
 
 type SidebarProps = {
   view: AppView;
+  season: string;
   onNavigate: (view: NavView) => void;
   chat: ChatSession;
   overview: StatsOverview | null;
 };
 
-export function Sidebar({ view, onNavigate, chat, overview }: SidebarProps) {
+export function Sidebar({
+  view,
+  season,
+  onNavigate,
+  chat,
+  overview,
+}: SidebarProps) {
   const isActive = (item: NavView) => view === item;
 
   return (
@@ -90,7 +96,7 @@ export function Sidebar({ view, onNavigate, chat, overview }: SidebarProps) {
 
       {overview && (
         <div className="border-t border-rule px-5 py-4">
-          <p className="label mb-2.5 text-xs">数仓概况</p>
+          <p className="label mb-2.5 text-xs font-medium">{formatSeasonLabel(season)}概况</p>
           <dl className="grid grid-cols-2 gap-x-4 gap-y-2.5 text-xs">
             <div>
               <dt className="text-muted">收录对局</dt>

@@ -20,7 +20,7 @@ import { ErrorBanner } from "../components/ErrorBanner";
 import { WIN_RATE_BASELINE, WinRate } from "../components/WinRate";
 import { fetchPlayerDetail } from "../lib/statsApi";
 import type { ChartPalette, EChartsCoreOption } from "../lib/echarts";
-import { cn } from "../lib/format";
+import { cn, formatSeasonLabel } from "../lib/format";
 import type { PlayerDetail, SortOrder } from "../types/stats";
 
 const TOP3_BASELINE = 50;
@@ -36,6 +36,7 @@ const LORD_SORT_COLUMNS: Array<{ key: LordSortBy; label: string; defaultOrder: S
 
 type PlayerDetailDrawerProps = {
   player: string;
+  season: string;
   onClose: () => void;
   onSelectLord: (lord: string) => void;
   onBrowseMatches: (player: string) => void;
@@ -43,6 +44,7 @@ type PlayerDetailDrawerProps = {
 
 export function PlayerDetailDrawer({
   player,
+  season,
   onClose,
   onSelectLord,
   onBrowseMatches,
@@ -62,7 +64,7 @@ export function PlayerDetailDrawer({
     setSortBy("matches");
     setOrder("desc");
 
-    fetchPlayerDetail(player)
+    fetchPlayerDetail(player, season)
       .then((result) => {
         if (!cancelled) setDetail(result);
       })
@@ -76,7 +78,7 @@ export function PlayerDetailDrawer({
     return () => {
       cancelled = true;
     };
-  }, [player, refreshKey]);
+  }, [player, season, refreshKey]);
 
   // 按 Esc 快捷关闭抽屉
   useEffect(() => {
@@ -276,7 +278,8 @@ export function PlayerDetailDrawer({
             <h2 className="truncate font-display text-lg text-ink">{player}</h2>
             {detail && (
               <p className="num truncate text-xs text-muted">
-                共 {detail.matches} 场 · {detail.wins} 鸡 · {detail.lord_stats.length} 位棋手
+                {formatSeasonLabel(season)} · 共 {detail.matches} 场 · {detail.wins} 鸡 ·{" "}
+                {detail.lord_stats.length} 位棋手
               </p>
             )}
           </div>
@@ -333,6 +336,15 @@ export function PlayerDetailDrawer({
                   </div>
                 ))}
               </div>
+            </div>
+          ) : detail.matches === 0 ? (
+            <div className="well px-5 py-14 text-center">
+              <p className="text-sm font-medium text-ink">
+                {player} 在{formatSeasonLabel(season)}暂无出场记录
+              </p>
+              <p className="mt-2 text-xs text-muted">
+                可在右上角切换至其他赛季或「全部赛季」查看该选手的历史战绩。
+              </p>
             </div>
           ) : (
             <div className="space-y-7">

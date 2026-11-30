@@ -24,7 +24,7 @@ import { type ComboboxOption, SearchableCombobox } from "../components/Searchabl
 import { WinRate } from "../components/WinRate";
 import { explainPrediction, fetchPredictOptions, predictMatch } from "../lib/predictApi";
 import type { ChartPalette, ECElementEvent, EChartsCoreOption } from "../lib/echarts";
-import { cn } from "../lib/format";
+import { cn, formatSeasonLabel } from "../lib/format";
 import type {
   PredictMatchResponse,
   PredictOptionsResponse,
@@ -33,6 +33,7 @@ import type {
 } from "../types/predict";
 
 type PredictViewProps = {
+  season: string;
   onSelectPlayer: (player: string) => void;
   onSelectLord: (lord: string) => void;
   headerExtra?: ReactNode;
@@ -78,7 +79,12 @@ function renderCommentaryLines(text: string) {
     });
 }
 
-export function PredictView({ onSelectPlayer, onSelectLord, headerExtra }: PredictViewProps) {
+export function PredictView({
+  season,
+  onSelectPlayer,
+  onSelectLord,
+  headerExtra,
+}: PredictViewProps) {
   const [options, setOptions] = useState<PredictOptionsResponse | null>(null);
   const [loadingOptions, setLoadingOptions] = useState(true);
   const [optionsError, setOptionsError] = useState<string | null>(null);
@@ -102,7 +108,7 @@ export function PredictView({ onSelectPlayer, onSelectLord, headerExtra }: Predi
   const loadOptions = useCallback(() => {
     setLoadingOptions(true);
     setOptionsError(null);
-    fetchPredictOptions()
+    fetchPredictOptions(season)
       .then((data) => {
         setOptions(data);
       })
@@ -112,9 +118,15 @@ export function PredictView({ onSelectPlayer, onSelectLord, headerExtra }: Predi
       .finally(() => {
         setLoadingOptions(false);
       });
-  }, []);
+  }, [season]);
 
   useEffect(() => {
+    setReplayMatchId("");
+    setActualPlaces(null);
+    setResult(null);
+    setCommentary(null);
+    setPredictError(null);
+    setExplainError(null);
     loadOptions();
   }, [loadOptions]);
 
@@ -205,6 +217,7 @@ export function PredictView({ onSelectPlayer, onSelectLord, headerExtra }: Predi
       setExplainError(null);
       try {
         const res = await predictMatch({
+          season,
           banned_faction: targetFaction,
           before_match_id: beforeMatchId,
           seats: targetSeats,
@@ -217,7 +230,7 @@ export function PredictView({ onSelectPlayer, onSelectLord, headerExtra }: Predi
         setPredicting(false);
       }
     },
-    [],
+    [season],
   );
 
   const handleLoadReplayMatch = (matchId: string) => {
@@ -263,6 +276,7 @@ export function PredictView({ onSelectPlayer, onSelectLord, headerExtra }: Predi
     setExplainError(null);
     try {
       const res = await explainPrediction({
+        season,
         banned_faction: bannedFaction,
         before_match_id: replayMatchId || null,
         seats,
@@ -557,11 +571,11 @@ export function PredictView({ onSelectPlayer, onSelectLord, headerExtra }: Predi
 
   return (
     <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-      <header className="flex h-14 shrink-0 items-center justify-between border-b border-rule px-4 lg:px-6">
+      <header className="flex h-14 shrink-0 items-center justify-between border-b border-rule bg-sidebar px-4 lg:px-6">
         <div className="flex items-baseline gap-3">
           <h1 className="font-display text-lg text-ink">AI 胜率预测</h1>
           <p className="label hidden sm:block">
-            双头异构 Plackett-Luce · 吃鸡爆发力 + 保分下限 + 禁阵营 BP 适配
+            {formatSeasonLabel(season)} · 双头异构 Plackett-Luce · 禁阵营 BP 适配
           </p>
         </div>
 

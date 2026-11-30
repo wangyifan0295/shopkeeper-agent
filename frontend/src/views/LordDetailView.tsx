@@ -15,7 +15,7 @@ import { useEffect, useMemo, useState } from "react";
 import { ErrorBanner } from "../components/ErrorBanner";
 import { WIN_RATE_BASELINE, WinRate } from "../components/WinRate";
 import { fetchLordDetail } from "../lib/statsApi";
-import { cn } from "../lib/format";
+import { cn, formatSeasonLabel } from "../lib/format";
 import type { LordDetail, SortOrder } from "../types/stats";
 
 const TOP3_BASELINE = 50;
@@ -36,6 +36,7 @@ const PLAYER_SORT_COLUMNS: Array<{
 
 type LordDetailDrawerProps = {
   lord: string;
+  season: string;
   onClose: () => void;
   onSelectPlayer: (player: string) => void;
   onBrowseMatches: (lord: string) => void;
@@ -43,6 +44,7 @@ type LordDetailDrawerProps = {
 
 export function LordDetailDrawer({
   lord,
+  season,
   onClose,
   onSelectPlayer,
   onBrowseMatches,
@@ -62,7 +64,7 @@ export function LordDetailDrawer({
     setSortBy("matches");
     setOrder("desc");
 
-    fetchLordDetail(lord)
+    fetchLordDetail(lord, season)
       .then((result) => {
         if (!cancelled) setDetail(result);
       })
@@ -76,7 +78,7 @@ export function LordDetailDrawer({
     return () => {
       cancelled = true;
     };
-  }, [lord, refreshKey]);
+  }, [lord, season, refreshKey]);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -160,7 +162,8 @@ export function LordDetailDrawer({
             <h2 className="truncate font-display text-lg text-ink">{lord}</h2>
             {detail && (
               <p className="num truncate text-xs text-muted">
-                棋手档案 · 共 {detail.matches} 场 · {detail.wins} 鸡 · {detail.player_stats.length} 位选手选用
+                {formatSeasonLabel(season)} · 共 {detail.matches} 场 · {detail.wins} 鸡 ·{" "}
+                {detail.player_stats.length} 位选手选用
               </p>
             )}
           </div>

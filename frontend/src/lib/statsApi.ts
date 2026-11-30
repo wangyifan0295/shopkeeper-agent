@@ -1,6 +1,6 @@
 /**
  * 数据统计接口封装
- * 对接后端 /api/stats/* 只读聚合接口；开发环境经 Vite 代理转发到 FastAPI
+ * 对接后端 /api/stats/* 只读聚合接口；支持通过 season 参数按赛季（S1 / S2 / all）隔离查询
  */
 import type {
   DashboardData,
@@ -10,6 +10,7 @@ import type {
   PlayerDetail,
   PlayersPage,
   PlayerSortBy,
+  SeasonsResponse,
   SortOrder,
   StatsOverview,
 } from "../types/stats";
@@ -26,7 +27,19 @@ async function requestJson<T>(url: string): Promise<T> {
   return (await response.json()) as T;
 }
 
+function withSeason(path: string, season?: string): string {
+  if (!season) return path;
+  const sep = path.includes("?") ? "&" : "?";
+  return `${path}${sep}season=${encodeURIComponent(season)}`;
+}
+
+/** 拉取赛季列表、各赛季场次规模及默认当前赛季 */
+export function fetchSeasons(): Promise<SeasonsResponse> {
+  return requestJson(`${BASE_URL}/seasons`);
+}
+
 export type PlayersPageParams = {
+  season?: string;
   search: string;
   minMatches: number;
   sortBy: PlayerSortBy;
@@ -35,9 +48,10 @@ export type PlayersPageParams = {
   pageSize: number;
 };
 
-/** 拉取选手榜一页：筛选、排序、分页参数全部转成查询串交给服务端 */
+/** 拉取选手榜一页：赛季、筛选、排序、分页参数全部转成查询串交给服务端 */
 export function fetchPlayersPage(params: PlayersPageParams): Promise<PlayersPage> {
   const query = new URLSearchParams();
+  if (params.season) query.set("season", params.season);
   if (params.search) query.set("search", params.search);
   if (params.minMatches > 0) query.set("min_matches", String(params.minMatches));
   query.set("sort_by", params.sortBy);
@@ -47,32 +61,33 @@ export function fetchPlayersPage(params: PlayersPageParams): Promise<PlayersPage
   return requestJson(`${BASE_URL}/players?${query.toString()}`);
 }
 
-/** 拉取单个选手的总指标和分棋手胜率明细 */
-export function fetchPlayerDetail(player: string): Promise<PlayerDetail> {
-  return requestJson(`${BASE_URL}/players/${encodeURIComponent(player)}`);
+/** 拉取单个选手在指定赛季的总指标和分棋手胜率明细 */
+export function fetchPlayerDetail(player: string, season?: string): Promise<PlayerDetail> {
+  return requestJson(withSeason(`${BASE_URL}/players/${encodeURIComponent(player)}`, season));
 }
 
 /** 拉取棋手榜全量列表（按吃鸡率降序） */
-export function fetchLords(): Promise<{ rows: LordStatRow[] }> {
-  return requestJson(`${BASE_URL}/lords`);
+export function fetchLords(season?: string): Promise<{ rows: LordStatRow[] }> {
+  return requestJson(withSeason(`${BASE_URL}/lords`, season));
 }
 
 /** 拉取单个棋手的总指标和各选手使用明细 */
-export function fetchLordDetail(lord: string): Promise<LordDetail> {
-  return requestJson(`${BASE_URL}/lords/${encodeURIComponent(lord)}`);
+export function fetchLordDetail(lord: string, season?: string): Promise<LordDetail> {
+  return requestJson(withSeason(`${BASE_URL}/lords/${encodeURIComponent(lord)}`, season));
 }
 
-/** 拉取数仓全局概况 */
-export function fetchOverview(): Promise<StatsOverview> {
-  return requestJson(`${BASE_URL}/overview`);
+/** 拉取指定赛季或全赛季概况 */
+export function fetchOverview(season?: string): Promise<StatsOverview> {
+  return requestJson(withSeason(`${BASE_URL}/overview`, season));
 }
 
-/** 拉取数据大盘聚合数据 */
-export function fetchDashboard(): Promise<DashboardData> {
-  return requestJson(`${BASE_URL}/dashboard`);
+/** 拉取指定赛季或全赛季数据大盘聚合数据 */
+export function fetchDashboard(season?: string): Promise<DashboardData> {
+  return requestJson(withSeason(`${BASE_URL}/dashboard`, season));
 }
 
 export type MatchesPageParams = {
+  season?: string;
   search: string;
   faction: string;
   lord: string;
@@ -85,6 +100,7 @@ export type MatchesPageParams = {
 /** 按完整比赛日分批拉取对局记录：保证同一天不跨页拆断 */
 export function fetchMatchesPage(params: MatchesPageParams): Promise<MatchesPage> {
   const query = new URLSearchParams();
+  if (params.season) query.set("season", params.season);
   if (params.search) query.set("search", params.search);
   if (params.faction) query.set("faction", params.faction);
   if (params.lord) query.set("lord", params.lord);

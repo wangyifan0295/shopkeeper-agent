@@ -1,6 +1,6 @@
 /**
  * 胜率预测接口封装
- * 对接后端 /api/predict/* 路由：选项字典、毫秒级模型预测与按需 AI 赛前点评
+ * 对接后端 /api/predict/* 路由：支持多赛季（S1 / S2 / all）选项字典、模型预测与 AI 赛前点评
  */
 import type {
   PredictExplainResponse,
@@ -37,13 +37,15 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   return (await response.json()) as T;
 }
 
-/** 拉取禁用阵营、棋手目录、全量选手快速搜索索引及最近历史对局 */
-export function fetchPredictOptions(): Promise<PredictOptionsResponse> {
-  return requestJson(`${BASE_URL}/options`);
+/** 拉取指定赛季的禁用阵营、棋手目录、选手快速搜索索引及最近历史对局 */
+export function fetchPredictOptions(season?: string): Promise<PredictOptionsResponse> {
+  const suffix = season ? `?season=${encodeURIComponent(season)}` : "";
+  return requestJson(`${BASE_URL}/options${suffix}`);
 }
 
 /** 提交 6 人阵容与禁用阵营，毫秒级计算吃鸡率、前三率与 6 维归因 */
 export function predictMatch(payload: {
+  season?: string;
   banned_faction: string;
   before_match_id?: string | null;
   seats: PredictSeatInput[];
@@ -57,6 +59,7 @@ export function predictMatch(payload: {
 
 /** 按需调用大模型，基于量化预测结果生成简短赛前点评 */
 export function explainPrediction(payload: {
+  season?: string;
   banned_faction: string;
   before_match_id?: string | null;
   seats: PredictSeatInput[];

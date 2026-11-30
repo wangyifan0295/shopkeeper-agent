@@ -4,6 +4,24 @@
  * 页面文案层把 lord 叫"棋手"，字段名维持物理层命名
  */
 
+/** 赛季选项元数据 */
+export type SeasonOption = {
+  code: string;
+  name: string;
+  start_time: string | null;
+  end_time: string | null;
+  is_current: boolean;
+  matches: number;
+  latest_date: string | null;
+};
+
+/** 赛季目录响应 */
+export type SeasonsResponse = {
+  current: string;
+  total_matches: number;
+  seasons: SeasonOption[];
+};
+
 /** 选手榜行：一名选手的全量聚合指标 + 近 8 场吃鸡率 */
 export type PlayerStatRow = {
   player: string;
@@ -82,6 +100,7 @@ export type MatchPlayerRow = {
 /** 对局记录行：一场对局 + 小时档位 + 冠军信息 + 六人明细 */
 export type MatchRow = {
   match_id: string;
+  season?: string;
   match_date: string;
   slot_hour: number;
   banned_faction: string;
@@ -120,6 +139,7 @@ export type LordDetail = LordStatRow & {
 
 /** 数仓全局概况 */
 export type StatsOverview = {
+  season?: string;
   matches: number;
   players: number;
   lords: number;
