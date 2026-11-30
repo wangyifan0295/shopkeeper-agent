@@ -10,7 +10,7 @@ AG-UI 协议问数接口路由
 from typing import Annotated
 
 from ag_ui.core import RunAgentInput
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from starlette.responses import StreamingResponse
 
 from app.api.dependencies import get_agui_query_service
@@ -26,11 +26,14 @@ async def agui_query_handler(
     agui_input: RunAgentInput,
     # 服务依赖：复用 get_query_service 的依赖链，包装出 AG-UI 协议服务
     agui_query_service: Annotated[AGuiQueryService, Depends(get_agui_query_service)],
+    season: Annotated[
+        str, Query(description="当前工作台选定赛季（如 S1、S2、all）")
+    ] = "",
 ):
     """接收 AG-UI RunAgentInput，按 AG-UI 标准事件流式返回工作流执行过程"""
 
     return StreamingResponse(
         # AGuiQueryService.query 返回异步生成器，逐段产出编码好的标准 SSE 事件
-        agui_query_service.query(agui_input),
+        agui_query_service.query(agui_input, season=season),
         media_type="text/event-stream",
     )

@@ -109,7 +109,7 @@ class AGuiQueryService:
             dw_mysql_repository=self.dw_mysql_repository,
         )
 
-    async def query(self, agui_input: RunAgentInput):
+    async def query(self, agui_input: RunAgentInput, season: str = ""):
         """执行一次问数工作流，并把执行过程逐段翻译成 AG-UI 标准 SSE 事件"""
 
         encoder = EventEncoder()
@@ -121,7 +121,7 @@ class AGuiQueryService:
         )
 
         # State 只放会被图节点读写和合并的业务数据，外部工具对象不塞进 State
-        state = DataAgentState(query=query)
+        state = DataAgentState(query=query, season=season)
         context = self._build_context()
 
         try:

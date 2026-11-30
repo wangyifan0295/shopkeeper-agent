@@ -1,4 +1,38 @@
 tables:
+  - name: dim_season
+    role: dim
+    description: 赛季维度表，记录各赛季（如 S1、S2）的起止时间与默认当前赛季标识。
+    columns:
+      - name: season_code
+        role: primary_key
+        description: 赛季编码，如 S1、S2。
+        alias: [赛季, 赛季编码, 赛季号]
+        sync: true
+
+      - name: season_name
+        role: dimension
+        description: 赛季中文名称，如 S1 赛季、S2 赛季。
+        alias: [赛季名, 赛季名称]
+        sync: false
+
+      - name: start_time
+        role: dimension
+        description: 赛季开启时间点（本地时区）。
+        alias: [开赛时间, 赛季开始时间]
+        sync: false
+
+      - name: end_time
+        role: dimension
+        description: 赛季结束时间点（本地时区），为空表示当前进行中或未封顶。
+        alias: [结赛时间, 赛季结束时间]
+        sync: false
+
+      - name: is_current
+        role: dimension
+        description: 是否为当前默认主赛季，1=当前赛季，0=非当前赛季。
+        alias: [当前赛季, 是否当前赛季]
+        sync: false
+
   - name: dim_faction
     role: dim
     description: 阵营维度表，阵营是英雄牌的归属体系，赛前每局会全员禁用一个阵营；主公不隶属阵营。
@@ -33,18 +67,30 @@ tables:
 
   - name: fact_match
     role: fact
-    description: 对局事实表，一局王牌对决一行，6 人同场，赛前禁用一个阵营，统计对局量和禁用率时用这张表。
+    description: 对局事实表，一局王牌对决一行，记录所属赛季（S1/S2）、对局日期、小时档位与赛前禁用阵营；统计对局量、禁用率或按赛季过滤时必须使用这张表。
     columns:
       - name: match_id
         role: primary_key
-        description: 对局编号，格式为日期加时间，如 20261019-1700。
+        description: 对局编号，格式为日期T小时-模式，如 2026-11-23T23-万象大赛。
         alias: [对局编号, 对局ID]
         sync: false
+
+      - name: season
+        role: foreign_key
+        description: 所属赛季编码，如 S1、S2，关联 dim_season.season_code；按赛季筛选或跨赛季分组对比时使用该列。
+        alias: [赛季, 所属赛季, 赛季号, S1, S2]
+        sync: true
 
       - name: match_date
         role: dimension
         description: 对局日期，可按日分组看对局量趋势。
         alias: [对局日期, 日期, 比赛日期]
+        sync: false
+
+      - name: slot_hour
+        role: dimension
+        description: 对局开始整点小时（0-23）。
+        alias: [对局小时, 时段, 整点]
         sync: false
 
       - name: banned_faction
@@ -55,11 +101,11 @@ tables:
 
   - name: fact_match_player
     role: fact
-    description: 对局玩家明细事实表，每局每位玩家一行，记录主公选择与最终名次，吃鸡率前三率等胜率类指标都在这张表上聚合。
+    description: 对局玩家明细事实表，每局每位玩家一行，记录主公选择与最终名次；吃鸡率、前三率等胜率类指标都在这张表上聚合，如需限定赛季需通过 match_id 关联 fact_match.season。
     columns:
       - name: match_id
         role: foreign_key
-        description: 关联对局事实表的外键，用于按禁用阵营等对局条件过滤。
+        description: 关联对局事实表 fact_match.match_id 的外键，用于按赛季（fact_match.season）或禁用阵营过滤。
         alias: [对局编号, 对局ID]
         sync: false
 
@@ -72,13 +118,13 @@ tables:
       - name: player_name
         role: dimension
         description: 玩家昵称，如小祥、世薄情。
-        alias: [玩家, 玩家昵称, 昵称]
+        alias: [玩家, 选手, 玩家昵称, 昵称]
         sync: true
 
       - name: lord_name
         role: dimension
-        description: 该玩家本局选用的主公，分析主公强度时按这一列分组。
-        alias: [主公, 使用主公, 所选主公]
+        description: 该玩家本局选用的主公（棋手），分析棋手强度时按这一列分组。
+        alias: [主公, 棋手, 使用主公, 所选主公]
         sync: true
 
       - name: final_place
@@ -89,37 +135,43 @@ tables:
 
 metrics:
   - name: 吃鸡率
-    description: 夺冠占比，口径为 sum(final_place=1)/count(*)，在 fact_match_player 上按主公或玩家分组计算；样本场次少时结论不稳，建议同时返回场次。
+    description: 夺冠占比，口径为 sum(final_place=1)/count(*)，在 fact_match_player 上按主公或玩家分组计算（限定赛季时关联 fact_match.season）；样本场次少时结论不稳，建议同时返回场次。
     relevant_columns:
       - fact_match_player.final_place
+      - fact_match.season
     alias: [胜率, 夺冠率, 冠军率, 吃鸡概率, 登顶率]
 
   - name: 前三率
-    description: 打进前 3 的占比，口径为 sum(final_place<=3)/count(*)，前 3 名即上分。
+    description: 打进前 3 的占比，口径为 sum(final_place<=3)/count(*)，前 3 名即上分（限定赛季时关联 fact_match.season）。
     relevant_columns:
       - fact_match_player.final_place
+      - fact_match.season
     alias: [前3率, 上分率, 前三占比, 上分概率]
 
   - name: 平均名次
-    description: 场均最终名次，口径为 avg(final_place)，数值越小成绩越好。
+    description: 场均最终名次，口径为 avg(final_place)，数值越小成绩越好（限定赛季时关联 fact_match.season）。
     relevant_columns:
       - fact_match_player.final_place
+      - fact_match.season
     alias: [场均名次, 平均排名, 名次均值]
 
   - name: 登场次数
-    description: 主公或玩家的出场场次，口径为 count(*)，在 fact_match_player 上分组统计。
+    description: 主公或玩家的出场场次，口径为 count(*)，在 fact_match_player 上分组统计（限定赛季时关联 fact_match.season）。
     relevant_columns:
       - fact_match_player.match_id
+      - fact_match.season
     alias: [场次, 出场次数, 出场数, pick次数]
 
   - name: 禁用率
     description: 某阵营被禁用的对局占比，口径为 count(banned_faction=该阵营)/count(*)，在 fact_match 上统计。
     relevant_columns:
       - fact_match.banned_faction
+      - fact_match.season
     alias: [被禁率, ban率, 禁用占比]
 
   - name: 对局数
-    description: 对局总量，口径为 count(*)，在 fact_match 上统计，可按日期分组看趋势。
+    description: 对局总量，口径为 count(*)，在 fact_match 上统计，可按赛季或日期分组看趋势。
     relevant_columns:
       - fact_match.match_id
+      - fact_match.season
     alias: [局数, 对局数量, 总场次]

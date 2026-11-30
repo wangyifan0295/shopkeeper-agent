@@ -30,6 +30,7 @@ async def correct_sql(state: DataAgentState, runtime: Runtime[DataAgentContext])
         metric_infos = state["metric_infos"]
         date_info = state["date_info"]
         db_info = state["db_info"]
+        season_info = state.get("season_info", "未限定特定赛季。")
         query = state["query"]
 
         # sql 是待修正的候选 SQL，error 是数据库 explain 返回的具体错误信息
@@ -43,6 +44,7 @@ async def correct_sql(state: DataAgentState, runtime: Runtime[DataAgentContext])
                 "metric_infos",
                 "date_info",
                 "db_info",
+                "season_info",
                 "query",
                 "sql",
                 "error",
@@ -63,6 +65,7 @@ async def correct_sql(state: DataAgentState, runtime: Runtime[DataAgentContext])
                 ),
                 "date_info": yaml.dump(date_info, allow_unicode=True, sort_keys=False),
                 "db_info": yaml.dump(db_info, allow_unicode=True, sort_keys=False),
+                "season_info": season_info,
                 "query": query,
                 "sql": sql,
                 "error": error,

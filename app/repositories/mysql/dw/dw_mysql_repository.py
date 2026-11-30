@@ -57,6 +57,20 @@ class DWMySQLRepository:
         dialect = self.session.bind.dialect.name
         return {"dialect": dialect, "version": version}
 
+    async def get_current_season(self) -> str:
+        """读取 dim_season 中标记为默认当前的赛季编码，异常或未配置时回退 S1"""
+        try:
+            res = await self.session.execute(
+                text(
+                    "select season_code from dim_season "
+                    "where is_current = 1 order by sort_order desc limit 1"
+                )
+            )
+            code = res.scalar()
+            return str(code) if code else "S1"
+        except Exception:
+            return "S1"
+
     async def validate(self, sql: str):
         """用 EXPLAIN 让数据库提前解析 SQL，发现语法 表名 字段名等错误"""
         sql = f"explain {sql}"
