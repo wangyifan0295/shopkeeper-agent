@@ -1,15 +1,15 @@
 """
 胜率预测接口路由
 
-面向前端独立「胜率预测」视图提供三个接口：
-- GET  /api/predict/options：返回现役禁用阵营、棋手目录、全量选手快速搜索索引与最近对局
+面向前端独立「胜率预测」视图提供三个接口（支持多赛季 S1 / S2 / all 隔离）：
+- GET  /api/predict/options：返回现役禁用阵营、棋手目录、选手快速搜索索引与最近对局
 - POST /api/predict/match  ：毫秒级返回 6 人吃鸡率、前三率、预期名次与 6 维归因
 - POST /api/predict/explain：按需调用 LLM，基于量化预测结果生成简短赛前点评
 """
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, field_validator
 
 from app.api.dependencies import get_dw_predict_repository
@@ -34,13 +34,22 @@ class SeatInput(BaseModel):
 
 
 class PredictMatchRequest(BaseModel):
-    banned_faction: str = Field(default="", max_length=20, description="禁用阵营，留空表示未禁用")
+    season: str = Field(
+        default="",
+        max_length=16,
+        description="赛季编码（如 S1、S2、all），留空默认当前赛季",
+    )
+    banned_faction: str = Field(
+        default="", max_length=20, description="禁用阵营，留空表示未禁用"
+    )
     before_match_id: str | None = Field(
         default=None,
         max_length=32,
         description="可选：复盘历史对局时传入该场编号，自动回退到开赛前快照避免未来数据泄漏",
     )
-    seats: list[SeatInput] = Field(min_length=6, max_length=6, description="6 个席位的选手与棋手")
+    seats: list[SeatInput] = Field(
+        min_length=6, max_length=6, description="6 个席位的选手与棋手"
+    )
 
     @field_validator("seats")
     @classmethod
@@ -53,17 +62,22 @@ class PredictMatchRequest(BaseModel):
 
 @predict_router.get("/api/predict/options")
 async def get_predict_options_handler(
-    predict_repository: Annotated[DWPredictRepository, Depends(get_dw_predict_repository)],
+    predict_repository: Annotated[
+        DWPredictRepository, Depends(get_dw_predict_repository)
+    ],
+    season: Annotated[str, Query(description="赛季编码（如 S1、S2、all）")] = "",
 ):
     """返回选人所需的阵营、棋手、全量选手轻量索引、最近历史对局与模型摘要"""
 
-    return await winrate_predict_service.get_options(predict_repository)
+    return await winrate_predict_service.get_options(predict_repository, season=season)
 
 
 @predict_router.post("/api/predict/match")
 async def predict_match_handler(
     payload: PredictMatchRequest,
-    predict_repository: Annotated[DWPredictRepository, Depends(get_dw_predict_repository)],
+    predict_repository: Annotated[
+        DWPredictRepository, Depends(get_dw_predict_repository)
+    ],
 ):
     """预测一场 6 人对局的吃鸡率、前三率、名次分布与归因拆解"""
 
@@ -72,13 +86,16 @@ async def predict_match_handler(
         banned_faction=payload.banned_faction,
         seats=[seat.model_dump() for seat in payload.seats],
         before_match_id=payload.before_match_id,
+        season=payload.season,
     )
 
 
 @predict_router.post("/api/predict/explain")
 async def explain_prediction_handler(
     payload: PredictMatchRequest,
-    predict_repository: Annotated[DWPredictRepository, Depends(get_dw_predict_repository)],
+    predict_repository: Annotated[
+        DWPredictRepository, Depends(get_dw_predict_repository)
+    ],
 ):
     """按需调用大模型，基于量化预测结果输出赛前点评"""
 
@@ -88,6 +105,9 @@ async def explain_prediction_handler(
             banned_faction=payload.banned_faction,
             seats=[seat.model_dump() for seat in payload.seats],
             before_match_id=payload.before_match_id,
+            season=payload.season,
         )
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"AI 赛前点评生成失败：{exc}") from exc
+        raise HTTPException(
+            status_code=502, detail=f"AI 赛前点评生成失败：{exc}"
+        ) from exc

@@ -27,22 +27,22 @@ from app.repositories.mysql.dw.dw_predict_repository import DWPredictRepository
 
 # 底层 16 维有序特征索引说明（供双头按各自关注维度掩码取用）
 RAW_FEATURE_NAMES: list[str] = [
-    "player_rating",      # 0: 棋手校准 OpenSkill 天梯实力
-    "player_win_rate",    # 1: 选手平滑吃鸡率
-    "player_top3_rate",   # 2: 选手平滑前三率
-    "recent_form",        # 3: 选手近 8 场手感
-    "lord_win_power",     # 4: 棋手吃鸡爆发力
-    "lord_rank_power",    # 5: 棋手均名稳定性
-    "lord_top3_power",    # 6: 棋手前三上分率
-    "lord_anti_6",        # 7: 棋手防老六能力
-    "lord_recent_rank",   # 8: 棋手近 3 天版本均名
-    "lord_pick_hot",      # 9: 棋手近 3 天选角热度
-    "player_lord_syn",    # 10: 人棋专精协同
-    "lord_ban_win",       # 11: 去撞车污染的禁阵营吃鸡加成
-    "lord_ban_rank",      # 12: 去撞车污染的禁阵营均名适配
-    "lord_ban_pick",      # 13: 禁阵营条件选角偏好
-    "mirror_count",       # 14: 同局撞棋手竞争
-    "mirror_ban_hot",     # 15: 热门 BP 棋手撞车附加内卷惩罚
+    "player_rating",  # 0: 棋手校准 OpenSkill 天梯实力
+    "player_win_rate",  # 1: 选手平滑吃鸡率
+    "player_top3_rate",  # 2: 选手平滑前三率
+    "recent_form",  # 3: 选手近 8 场手感
+    "lord_win_power",  # 4: 棋手吃鸡爆发力
+    "lord_rank_power",  # 5: 棋手均名稳定性
+    "lord_top3_power",  # 6: 棋手前三上分率
+    "lord_anti_6",  # 7: 棋手防老六能力
+    "lord_recent_rank",  # 8: 棋手近 3 天版本均名
+    "lord_pick_hot",  # 9: 棋手近 3 天选角热度
+    "player_lord_syn",  # 10: 人棋专精协同
+    "lord_ban_win",  # 11: 去撞车污染的禁阵营吃鸡加成
+    "lord_ban_rank",  # 12: 去撞车污染的禁阵营均名适配
+    "lord_ban_pick",  # 13: 禁阵营条件选角偏好
+    "mirror_count",  # 14: 同局撞棋手竞争
+    "mirror_ban_hot",  # 15: 热门 BP 棋手撞车附加内卷惩罚
 ]
 
 # 吃鸡头（聚焦夺冠爆发力、选角热度、去撞车 BP 加成与撞车内卷）
@@ -241,7 +241,9 @@ class _RollingState:
             if p_st and p_st.matches > 0:
                 pn = p_st.decayed_n
                 shrink = pn / (pn + 3.0)
-                f_rating = ((p_st.mu - DEFAULT_MU - 0.25 * (p_st.sigma - DEFAULT_SIGMA)) / 5.0) * shrink
+                f_rating = (
+                    (p_st.mu - DEFAULT_MU - 0.25 * (p_st.sigma - DEFAULT_SIGMA)) / 5.0
+                ) * shrink
                 f_p_win = (p_st.decayed_win - pn / 6.0) / (pn + 10.0) * 6.0
                 f_p_top3 = (p_st.decayed_top3 - pn * 0.5) / (pn + 8.0) * 2.0
                 rec_len = len(p_st.recent_scores)
@@ -285,7 +287,9 @@ class _RollingState:
             lf = self.lords_fast.get(lord)
             if lf and lf.n > 0:
                 f_l_recent_rank = lf.score / (lf.n + 8.0)
-                f_l_pick_hot = (lf.picks / max(self.fast_total_picks, 6.0)) - (1.0 / 16.0)
+                f_l_pick_hot = (lf.picks / max(self.fast_total_picks, 6.0)) - (
+                    1.0 / 16.0
+                )
             else:
                 f_l_recent_rank = 0.0
                 f_l_pick_hot = -1.0 / 16.0
@@ -315,14 +319,17 @@ class _RollingState:
                 base_sc = self.solo_lord_sc[lord] / (self.solo_lord_n[lord] + 6.0)
                 lbn_solo = self.solo_ban_n[(lord, banned_faction)]
                 f_ban_win = (
-                    (self.solo_ban_w[(lord, banned_faction)] + 6.0 * base_w) / (lbn_solo + 6.0)
+                    (self.solo_ban_w[(lord, banned_faction)] + 6.0 * base_w)
+                    / (lbn_solo + 6.0)
                     - base_w
                 ) * 6.0
                 f_ban_rank = (
                     self.solo_ban_sc[(lord, banned_faction)] + 6.0 * base_sc
                 ) / (lbn_solo + 6.0) - base_sc
 
-                p_l_given_b = (lbn_solo + 1.5) / (self.solo_ban_totals[banned_faction] + 30.0)
+                p_l_given_b = (lbn_solo + 1.5) / (
+                    self.solo_ban_totals[banned_faction] + 30.0
+                )
                 p_l = (self.solo_lord_n[lord] + 1.5) / (self.solo_total_picks + 30.0)
                 f_ban_pick = math.log(p_l_given_b / p_l)
 
@@ -331,17 +338,29 @@ class _RollingState:
 
                 lb = self.lord_bans.get((lord, banned_faction))
                 lb_matches = lb.matches if lb else 0
-                lb_win_rate = round(lb.wins / lb.matches * 100, 1) if lb and lb.matches else None
-                lb_avg_place = round(lb.place_sum / lb.matches, 2) if lb and lb.matches else None
+                lb_win_rate = (
+                    round(lb.wins / lb.matches * 100, 1) if lb and lb.matches else None
+                )
+                lb_avg_place = (
+                    round(lb.place_sum / lb.matches, 2) if lb and lb.matches else None
+                )
             else:
                 f_ban_win = 0.0
                 f_ban_rank = 0.0
                 f_ban_pick = 0.0
                 f_mirror_ban = 0.0
-                lb = self.lord_bans.get((lord, banned_faction)) if banned_faction else None
+                lb = (
+                    self.lord_bans.get((lord, banned_faction))
+                    if banned_faction
+                    else None
+                )
                 lb_matches = lb.matches if lb else 0
-                lb_win_rate = round(lb.wins / lb.matches * 100, 1) if lb and lb.matches else None
-                lb_avg_place = round(lb.place_sum / lb.matches, 2) if lb and lb.matches else None
+                lb_win_rate = (
+                    round(lb.wins / lb.matches * 100, 1) if lb and lb.matches else None
+                )
+                lb_avg_place = (
+                    round(lb.place_sum / lb.matches, 2) if lb and lb.matches else None
+                )
 
             features[idx] = [
                 f_rating,
@@ -392,7 +411,9 @@ class _RollingState:
 
         # --- 1) 棋手强度校准版 Weng-Lin Plackett-Luce 更新（人棋解耦） ---
         trackers = [self._get_player(p["player"]) for p in players]
-        sigmas = [math.sqrt(t.sigma * t.sigma + DEFAULT_TAU * DEFAULT_TAU) for t in trackers]
+        sigmas = [
+            math.sqrt(t.sigma * t.sigma + DEFAULT_TAU * DEFAULT_TAU) for t in trackers
+        ]
         lord_offsets: list[float] = []
         for p in players:
             ls = self.lords_slow.get(p["lord"])
@@ -478,8 +499,14 @@ class _RollingState:
             is_bot1 = 1.0 if place == 6 else 0.0
 
             ls_prev = self.lords_slow.get(lord)
-            p_base = p_st.decayed_score / (p_st.decayed_n + 8.0) if p_st.decayed_n > 0 else 0.0
-            l_base = ls_prev.score / (ls_prev.n + 10.0) if ls_prev and ls_prev.n > 0 else 0.0
+            p_base = (
+                p_st.decayed_score / (p_st.decayed_n + 8.0)
+                if p_st.decayed_n > 0
+                else 0.0
+            )
+            l_base = (
+                ls_prev.score / (ls_prev.n + 10.0) if ls_prev and ls_prev.n > 0 else 0.0
+            )
 
             pl_key = (p["player"], lord)
             pl = self.player_lords.get(pl_key)
@@ -707,7 +734,9 @@ def _evaluate_dual_head(
         concordant = 0
         for a in range(6):
             for b in range(a + 1, 6):
-                concordant += 1 if places_in_pred_order[a] < places_in_pred_order[b] else -1
+                concordant += (
+                    1 if places_in_pred_order[a] < places_in_pred_order[b] else -1
+                )
         tau_sum += concordant / 15.0
 
     baseline_logloss = math.log(6.0)
@@ -731,7 +760,7 @@ def _evaluate_dual_head(
 
 @dataclass
 class _TrainedModelSnapshot:
-    signature: tuple[int, str]
+    signature: tuple[str, int, str]
     total_matches: int
     ordered_matches: list[dict]
     match_index_by_id: dict[str, int]
@@ -745,25 +774,33 @@ class _TrainedModelSnapshot:
 
 
 class WinRatePredictService:
-    """进程级缓存的胜率预测服务：数仓有新对局时自动增量重训"""
+    """进程级分赛季缓存的胜率预测服务：各赛季独立建模，导入新对局自动增量重训"""
 
     def __init__(self) -> None:
-        self._snapshot: _TrainedModelSnapshot | None = None
+        self._snapshots: dict[str, _TrainedModelSnapshot] = {}
         self._lock = asyncio.Lock()
 
-    async def _ensure_model(self, repository: DWPredictRepository) -> _TrainedModelSnapshot:
-        signature = await repository.get_data_signature()
-        if self._snapshot is not None and self._snapshot.signature == signature:
-            return self._snapshot
+    async def _ensure_model(
+        self,
+        repository: DWPredictRepository,
+        season: str = "",
+    ) -> _TrainedModelSnapshot:
+        signature = await repository.get_data_signature(season=season)
+        scope_key = signature[0]
+        cached = self._snapshots.get(scope_key)
+        if cached is not None and cached.signature == signature:
+            return cached
 
         async with self._lock:
-            signature = await repository.get_data_signature()
-            if self._snapshot is not None and self._snapshot.signature == signature:
-                return self._snapshot
+            signature = await repository.get_data_signature(season=season)
+            scope_key = signature[0]
+            cached = self._snapshots.get(scope_key)
+            if cached is not None and cached.signature == signature:
+                return cached
 
-            matches = await repository.fetch_ordered_matches()
+            matches = await repository.fetch_ordered_matches(season=season)
             snapshot = self._train_from_matches(matches, signature)
-            self._snapshot = snapshot
+            self._snapshots[scope_key] = snapshot
             return snapshot
 
     def _fit_dual_heads(
@@ -791,7 +828,7 @@ class WinRatePredictService:
     def _train_from_matches(
         self,
         matches: list[dict],
-        signature: tuple[int, str],
+        signature: tuple[str, int, str],
     ) -> _TrainedModelSnapshot:
         """严格按时间顺序滚算 15 维特征 -> 时序切分调参回测 -> 全量拟合双头权重"""
 
@@ -802,8 +839,12 @@ class WinRatePredictService:
         for idx, match in enumerate(matches):
             match_index_by_id[match["match_id"]] = idx
             sorted_players = sorted(match["players"], key=lambda p: p["place"])
-            entries = [{"player": p["player"], "lord": p["lord"]} for p in sorted_players]
-            feats, _ = rolling.extract_match_features(entries, match.get("banned_faction") or "")
+            entries = [
+                {"player": p["player"], "lord": p["lord"]} for p in sorted_players
+            ]
+            feats, _ = rolling.extract_match_features(
+                entries, match.get("banned_faction") or ""
+            )
             ordered_feature_rows.append(feats)
             rolling.update_with_match(match)
 
@@ -854,7 +895,9 @@ class WinRatePredictService:
                 best_l2_rank = cand_r
                 best_backtest = metrics
 
-        final_tw, final_tr = self._fit_dual_heads(x_all[warmup:], best_l2_win, best_l2_rank)
+        final_tw, final_tr = self._fit_dual_heads(
+            x_all[warmup:], best_l2_win, best_l2_rank
+        )
 
         return _TrainedModelSnapshot(
             signature=signature,
@@ -904,11 +947,21 @@ class WinRatePredictService:
         """当复盘历史场次时，回退至该场开赛前历史快照与赛前拟合权重，实现 0 泄漏复盘"""
 
         if not before_match_id:
-            return snapshot.rolling_state, snapshot.theta_win, snapshot.theta_rank, False
+            return (
+                snapshot.rolling_state,
+                snapshot.theta_win,
+                snapshot.theta_rank,
+                False,
+            )
 
         match_idx = snapshot.match_index_by_id.get(before_match_id)
         if match_idx is None:
-            return snapshot.rolling_state, snapshot.theta_win, snapshot.theta_rank, False
+            return (
+                snapshot.rolling_state,
+                snapshot.theta_win,
+                snapshot.theta_rank,
+                False,
+            )
 
         pre_rolling = _RollingState()
         for prev_match in snapshot.ordered_matches[:match_idx]:
@@ -926,11 +979,13 @@ class WinRatePredictService:
 
         return pre_rolling, tw, tr, True
 
-    async def get_options(self, repository: DWPredictRepository) -> dict:
-        """返回前端选人字典及当前双头模型摘要"""
+    async def get_options(
+        self, repository: DWPredictRepository, season: str = ""
+    ) -> dict:
+        """返回前端选人字典及当前赛季双头模型摘要"""
 
-        options = await repository.fetch_select_options()
-        snapshot = await self._ensure_model(repository)
+        options = await repository.fetch_select_options(season=season)
+        snapshot = await self._ensure_model(repository, season=season)
         options["model_summary"] = self._build_model_summary(snapshot)
         return options
 
@@ -940,13 +995,16 @@ class WinRatePredictService:
         banned_faction: str,
         seats: list[dict[str, Any]],
         before_match_id: str | None = None,
+        season: str = "",
     ) -> dict:
         """毫秒级预测一场 6 人对局的吃鸡率、前三率、名次分布与 6 维语义归因"""
 
-        snapshot = await self._ensure_model(repository)
-        rolling_state, theta_win, theta_rank, replay_leak_free = self._resolve_pre_match_context(
-            snapshot,
-            before_match_id,
+        snapshot = await self._ensure_model(repository, season=season)
+        rolling_state, theta_win, theta_rank, replay_leak_free = (
+            self._resolve_pre_match_context(
+                snapshot,
+                before_match_id,
+            )
         )
 
         entries = [
@@ -956,13 +1014,17 @@ class WinRatePredictService:
             }
             for item in seats
         ]
-        feats, metas = rolling_state.extract_match_features(entries, banned_faction.strip())
+        feats, metas = rolling_state.extract_match_features(
+            entries, banned_faction.strip()
+        )
 
         s_win = feats[:, WIN_COLS] @ theta_win
         s_rank = feats[:, RANK_COLS] @ theta_rank
-        place_probs, win_probs, top3_probs, expected_places = _stage_plackett_luce_exact_probs(
-            s_win,
-            s_rank,
+        place_probs, win_probs, top3_probs, expected_places = (
+            _stage_plackett_luce_exact_probs(
+                s_win,
+                s_rank,
+            )
         )
 
         # 把双头贡献映射到 15 维全空间后，按 6 个语义维度汇总，确保前端归因与最终概率单调一致
@@ -1004,7 +1066,9 @@ class WinRatePredictService:
                     "win_prob": round(float(win_probs[idx] * 100.0), 2),
                     "top3_prob": round(float(top3_probs[idx] * 100.0), 2),
                     "expected_place": round(float(expected_places[idx]), 2),
-                    "place_probs": [round(float(p * 100.0), 1) for p in place_probs[idx]],
+                    "place_probs": [
+                        round(float(p * 100.0), 1) for p in place_probs[idx]
+                    ],
                     "factors": factors,
                     "context": meta,
                 }
@@ -1031,6 +1095,7 @@ class WinRatePredictService:
         banned_faction: str,
         seats: list[dict[str, Any]],
         before_match_id: str | None = None,
+        season: str = "",
     ) -> dict:
         """基于双头模型算出的真实概率与归因明细，调用现有 LLM 生成简短中文赛前点评"""
 
@@ -1039,6 +1104,7 @@ class WinRatePredictService:
             banned_faction,
             seats,
             before_match_id=before_match_id,
+            season=season,
         )
         ban_text = prediction["banned_faction"] or "未禁用阵营"
         mirror_text = (
@@ -1055,10 +1121,17 @@ class WinRatePredictService:
         ]
         for row in prediction["seats"]:
             ctx = row["context"]
-            top_factors = sorted(row["factors"], key=lambda f: abs(f["impact"]), reverse=True)[:3]
-            factor_desc = "，".join(
-                f"{f['label']}({f['impact']:+.2f})" for f in top_factors if abs(f["impact"]) >= 0.01
-            ) or "各项接近平均"
+            top_factors = sorted(
+                row["factors"], key=lambda f: abs(f["impact"]), reverse=True
+            )[:3]
+            factor_desc = (
+                "，".join(
+                    f"{f['label']}({f['impact']:+.2f})"
+                    for f in top_factors
+                    if abs(f["impact"]) >= 0.01
+                )
+                or "各项接近平均"
+            )
             ban_desc = (
                 f"，{ban_text}下该棋手{ctx['lord_ban_matches']}场吃鸡{ctx['lord_ban_win_rate']}%"
                 if prediction["banned_faction"] and ctx["lord_ban_matches"] > 0
@@ -1088,12 +1161,15 @@ class WinRatePredictService:
             "   - **夺冠热门**：点出头号热门及核心优势来源（如棋手吃鸡爆发力或禁用阵营红利）；\n"
             "   - **关键变数**：聚焦第二梯队竞争、同局撞棋手或禁用阵营影响；\n"
             "   - **风险与黑马**：提示小样本/新选手不确定性或偏弱席位的保分压力。\n"
-            "3. 语气克制专业，直接输出正文，不要寒暄。\n\n"
-            + "\n".join(lines)
+            "3. 语气克制专业，直接输出正文，不要寒暄。\n\n" + "\n".join(lines)
         )
 
         response = await llm.ainvoke(prompt)
-        content = response.content if isinstance(response.content, str) else str(response.content)
+        content = (
+            response.content
+            if isinstance(response.content, str)
+            else str(response.content)
+        )
         return {
             "commentary": content.strip(),
             "prediction": prediction,

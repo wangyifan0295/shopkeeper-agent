@@ -3,8 +3,7 @@
 
 把攻略站 data-store 里的 ace-duel-store.json 导入 dw 数仓
 流程是 重建表结构 -> 刷新维表 -> 灌入对局事实表 幂等可重复执行
-数据源里的维表目录 主公和阵营 可能随攻略站编辑页变化
-所以维表内容也以 JSON 为唯一真相 每次导入前整体刷新
+支持多赛季按时间自动归属（dim_season 的 [start_time, end_time) 区间）或通过 --season 显式指定赛季
 """
 
 import argparse
@@ -16,6 +15,7 @@ from pathlib import Path
 from sqlalchemy import text
 
 from app.clients.mysql_client_manager import dw_mysql_client_manager
+from app.scripts.migrate_seasons import ensure_season_schema
 
 # DDL 文件默认位置 项目内 docker/mysql/dw.sql
 DEFAULT_DDL_PATH = Path(__file__).resolve().parents[2] / "docker" / "mysql" / "dw.sql"
@@ -41,11 +41,7 @@ def build_ddl_statements(ddl_path: Path) -> list[str]:
     """切分 DDL 文件并过滤掉容器初始化专用语句"""
     content = ddl_path.read_text(encoding="utf-8")
     statements = [s.strip() for s in content.split(";") if s.strip()]
-    return [
-        s
-        for s in statements
-        if not s.upper().startswith(SKIP_STATEMENT_PREFIXES)
-    ]
+    return [s for s in statements if not s.upper().startswith(SKIP_STATEMENT_PREFIXES)]
 
 
 def build_dimension_rows(data: dict) -> tuple[list[dict], list[dict]]:
@@ -58,8 +54,42 @@ def build_dimension_rows(data: dict) -> tuple[list[dict], list[dict]]:
     return faction_rows, lord_rows
 
 
-def build_fact_rows(data: dict) -> tuple[list[dict], list[dict]]:
-    """把对局记录展开成事实表行 并做完整性校验"""
+def resolve_season_code(
+    local_started: datetime,
+    seasons: list[dict],
+    forced_season: str | None = None,
+) -> str:
+    """优先使用命令行显式指定的赛季，否则按 dim_season 时间窗口自动判定"""
+    if forced_season:
+        return forced_season.strip().upper()
+    for item in seasons:
+        start_dt: datetime = item["start_time"]
+        end_dt: datetime | None = item["end_time"]
+        if local_started >= start_dt and (end_dt is None or local_started < end_dt):
+            return str(item["season_code"])
+    return "S1"
+
+
+async def fetch_season_windows(conn) -> list[dict]:
+    """按开始时间倒序读取赛季窗口，确保优先命中最新开启的赛季"""
+    res = await conn.execute(
+        text(
+            """
+            SELECT season_code, season_name, start_time, end_time, is_current, sort_order
+            FROM dim_season
+            ORDER BY start_time DESC, sort_order DESC
+            """
+        )
+    )
+    return [dict(row) for row in res.mappings().fetchall()]
+
+
+def build_fact_rows(
+    data: dict,
+    seasons: list[dict],
+    forced_season: str | None = None,
+) -> tuple[list[dict], list[dict]]:
+    """把对局记录展开成事实表行 并做完整性校验与赛季归属判定"""
     lord_catalog = set(data["lords"])
     faction_catalog = {f["name"] for f in data["factions"]}
 
@@ -73,11 +103,16 @@ def build_fact_rows(data: dict) -> tuple[list[dict], list[dict]]:
             raise ValueError(f"对局编号重复: {match_id}")
         seen_match_ids.add(match_id)
 
-        # startedAt 形如 2026-10-19T09:00:00.000Z 转成东八区后取日期和小时
+        # startedAt 形如 2026-10-19T09:00:00.000Z 转成东八区后取日期、小时与所属赛季
         started_at = datetime.fromisoformat(match["startedAt"].replace("Z", "+00:00"))
-        local_started = started_at + UTC_OFFSET
+        local_started = (started_at + UTC_OFFSET).replace(tzinfo=None)
         match_date = local_started.date()
         slot_hour = local_started.hour
+        season_code = resolve_season_code(
+            local_started,
+            seasons,
+            forced_season=forced_season or match.get("season"),
+        )
 
         bans = match.get("bans") or []
         if len(bans) > 1:
@@ -89,6 +124,7 @@ def build_fact_rows(data: dict) -> tuple[list[dict], list[dict]]:
         match_rows.append(
             {
                 "match_id": match_id,
+                "season": season_code,
                 "match_date": match_date,
                 "slot_hour": slot_hour,
                 "banned_faction": banned_faction,
@@ -105,9 +141,7 @@ def build_fact_rows(data: dict) -> tuple[list[dict], list[dict]]:
 
         for player in players:
             if player["lord"] not in lord_catalog:
-                raise ValueError(
-                    f"对局 {match_id} 出现目录外主公: {player['lord']}"
-                )
+                raise ValueError(f"对局 {match_id} 出现目录外主公: {player['lord']}")
             player_rows.append(
                 {
                     "match_id": match_id,
@@ -121,18 +155,40 @@ def build_fact_rows(data: dict) -> tuple[list[dict], list[dict]]:
     return match_rows, player_rows
 
 
-async def import_data(source_path: Path, ddl_path: Path):
-    """重建表结构 刷新维表 灌入事实数据"""
+async def import_data(
+    source_path: Path, ddl_path: Path, forced_season: str | None = None
+):
+    """重建表结构 刷新维表 灌入事实数据（保留已有 dim_season 自定义配置）"""
     data = load_source(source_path)
     faction_rows, lord_rows = build_dimension_rows(data)
-    match_rows, player_rows = build_fact_rows(data)
 
     dw_mysql_client_manager.init()
     try:
         async with dw_mysql_client_manager.engine.begin() as conn:
-            # 表结构整体重建 维表数据随后由 JSON 刷新 覆盖 DDL 里的静态种子
+            saved_seasons: list[dict] = []
+            try:
+                saved_seasons = await fetch_season_windows(conn)
+            except Exception:
+                saved_seasons = []
+
             for statement in build_ddl_statements(ddl_path):
                 await conn.execute(text(statement))
+
+            if saved_seasons:
+                await conn.execute(text("TRUNCATE TABLE dim_season"))
+                await conn.execute(
+                    text(
+                        "INSERT INTO dim_season "
+                        "(season_code, season_name, start_time, end_time, is_current, sort_order) "
+                        "VALUES (:season_code, :season_name, :start_time, :end_time, :is_current, :sort_order)"
+                    ),
+                    saved_seasons,
+                )
+
+            seasons = await fetch_season_windows(conn)
+            match_rows, player_rows = build_fact_rows(
+                data, seasons, forced_season=forced_season
+            )
 
             await conn.execute(text("TRUNCATE TABLE dim_faction"))
             await conn.execute(text("TRUNCATE TABLE dim_lord"))
@@ -152,8 +208,8 @@ async def import_data(source_path: Path, ddl_path: Path):
             )
             await conn.execute(
                 text(
-                    "INSERT INTO fact_match (match_id, match_date, slot_hour, banned_faction) "
-                    "VALUES (:match_id, :match_date, :slot_hour, :banned_faction)"
+                    "INSERT INTO fact_match (match_id, season, match_date, slot_hour, banned_faction) "
+                    "VALUES (:match_id, :season, :match_date, :slot_hour, :banned_faction)"
                 ),
                 match_rows,
             )
@@ -174,7 +230,11 @@ async def import_data(source_path: Path, ddl_path: Path):
     )
 
 
-async def import_incremental(source_path: Path, ddl_path: Path):
+async def import_incremental(
+    source_path: Path,
+    ddl_path: Path,
+    forced_season: str | None = None,
+):
     """增量模式 只往库里补新场次 绝不改已入库数据
 
     用户定规(2026-11-25): 库里已入库的名字就是最终真相,
@@ -182,26 +242,33 @@ async def import_incremental(source_path: Path, ddl_path: Path):
     """
     data = load_source(source_path)
     faction_rows, lord_rows = build_dimension_rows(data)
-    match_rows, player_rows = build_fact_rows(data)
-    player_index = {(p["match_id"], p["seat"]): p for p in player_rows}
 
     dw_mysql_client_manager.init()
     try:
         async with dw_mysql_client_manager.engine.begin() as conn:
             # 表不存在时才建(首次或换库) 已有表原样保留
-            # 注意 DDL 语句可能带注释前缀 判 DROP 必须看剥掉注释后的内容 否则会误删表
             for statement in build_ddl_statements(ddl_path):
                 stripped = "\n".join(
-                    line for line in statement.splitlines() if not line.strip().startswith("--")
+                    line
+                    for line in statement.splitlines()
+                    if not line.strip().startswith("--")
                 ).strip()
                 if not stripped or stripped.upper().startswith("DROP"):
                     continue
                 if stripped.upper().startswith("INSERT"):
-                    continue  # DDL 静态种子不重放 维表由下方 INSERT IGNORE 补
+                    continue
                 try:
                     await conn.execute(text(stripped))
                 except Exception:
                     continue
+
+            # 确保赛季维表与 fact_match.season 字段已就绪
+            await ensure_season_schema(conn)
+            seasons = await fetch_season_windows(conn)
+            match_rows, player_rows = build_fact_rows(
+                data, seasons, forced_season=forced_season
+            )
+            player_index = {(p["match_id"], p["seat"]): p for p in player_rows}
 
             # 维表只补缺 不清空
             await conn.execute(
@@ -221,15 +288,17 @@ async def import_incremental(source_path: Path, ddl_path: Path):
 
             existing = {
                 row[0]
-                for row in (await conn.execute(text("SELECT match_id FROM fact_match"))).fetchall()
+                for row in (
+                    await conn.execute(text("SELECT match_id FROM fact_match"))
+                ).fetchall()
             }
 
             new_matches = [m for m in match_rows if m["match_id"] not in existing]
             if new_matches:
                 await conn.execute(
                     text(
-                        "INSERT INTO fact_match (match_id, match_date, slot_hour, banned_faction) "
-                        "VALUES (:match_id, :match_date, :slot_hour, :banned_faction)"
+                        "INSERT INTO fact_match (match_id, season, match_date, slot_hour, banned_faction) "
+                        "VALUES (:match_id, :season, :match_date, :slot_hour, :banned_faction)"
                     ),
                     new_matches,
                 )
@@ -239,7 +308,11 @@ async def import_incremental(source_path: Path, ddl_path: Path):
                         "(match_id, seat, player_name, lord_name, final_place) "
                         "VALUES (:match_id, :seat, :player_name, :lord_name, :final_place)"
                     ),
-                    [player_index[(m["match_id"], s)] for m in new_matches for s in range(1, 7)],
+                    [
+                        player_index[(m["match_id"], s)]
+                        for m in new_matches
+                        for s in range(1, 7)
+                    ],
                 )
     finally:
         await dw_mysql_client_manager.close()
@@ -250,26 +323,36 @@ async def import_incremental(source_path: Path, ddl_path: Path):
     )
 
 
-def main():
+if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="导入王牌对决对局数据到 dw 数仓")
-    parser.add_argument("source", type=Path, help="ace-duel-store.json 路径")
+    parser.add_argument(
+        "-s",
+        "--source",
+        required=True,
+        type=Path,
+        help="ace-duel-store.json 文件路径",
+    )
     parser.add_argument(
         "--ddl",
-        type=Path,
         default=DEFAULT_DDL_PATH,
-        help="建表 DDL 路径 默认 docker/mysql/dw.sql",
+        type=Path,
+        help="dw.sql 建表脚本路径 默认为 docker/mysql/dw.sql",
     )
     parser.add_argument(
         "--incremental",
         action="store_true",
-        help="增量模式 不重建表 只补新场次 不改已入库数据",
+        help="增量模式 只插入库里没有的新场次 不动任何已入库数据",
+    )
+    parser.add_argument(
+        "--season",
+        default=None,
+        help="可选：显式指定本次导入对局所属赛季（如 S1、S2）；不传则按 dim_season 时间窗口自动判定",
     )
     args = parser.parse_args()
+
     if args.incremental:
-        asyncio.run(import_incremental(args.source, args.ddl))
+        asyncio.run(
+            import_incremental(args.source, args.ddl, forced_season=args.season)
+        )
     else:
-        asyncio.run(import_data(args.source, args.ddl))
-
-
-if __name__ == "__main__":
-    main()
+        asyncio.run(import_data(args.source, args.ddl, forced_season=args.season))

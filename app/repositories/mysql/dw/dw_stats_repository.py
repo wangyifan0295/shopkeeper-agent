@@ -1,15 +1,11 @@
 """
 数仓统计仓储
 
-面向前端数据页面（选手榜、选手详情、棋手榜）的只读聚合查询。
-与 DWMySQLRepository 的分工：那边服务于 SQL 生成闭环（补齐元数据、校验、
-执行模型生成的 SQL），这边是预先写死口径的统计 SQL，不经过 LLM，
-路由层传参进来直接聚合 fact_match_player 返回 JSON。
-
-指标口径与 conf/meta_config.yaml 里的定义保持一致：
-- 吃鸡率（win_rate）= sum(final_place = 1) / count(*)，即问数链路里的"胜率"
-- 前三率（top3_rate）= sum(final_place <= 3) / count(*)
-- 平均名次（avg_place）= avg(final_place)
+面向前端数据页面（数据大盘、选手榜、选手详情、棋手榜、棋手详情、对局记录）的只读聚合查询。
+支持多赛季维度切换（S1 / S2 / all 全部赛季）：
+- season="all" 时跨全部赛季汇总生涯数据
+- season="S1" / "S2" 时严格限定在该赛季内聚合（含近 8 场状态与排名）
+- season="" 时自动读取 dim_season 中 is_current=1 的默认当前赛季
 """
 
 from decimal import Decimal
@@ -18,7 +14,6 @@ from sqlalchemy import bindparam, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 # 选手榜允许的排序字段白名单：接口参数 -> SQL 列别名。
-# 只做映射不做字符串拼接透传，排序方向单独枚举，避免 ORDER BY 注入
 PLAYER_SORT_COLUMNS = {
     "matches": "matches",
     "win_rate": "win_rate",
@@ -41,16 +36,115 @@ def _float_rows(rows) -> list[dict]:
     """把聚合结果行转成字典列表，并把 MySQL 返回的 Decimal 归一成 float"""
 
     return [
-        {key: float(value) if isinstance(value, Decimal) else value for key, value in row.items()}
+        {
+            key: float(value) if isinstance(value, Decimal) else value
+            for key, value in row.items()
+        }
         for row in rows
     ]
 
 
 class DWStatsRepository:
-    """负责选手 / 棋手维度的胜率聚合统计"""
+    """负责选手 / 棋手 / 对局维度的多赛季胜率聚合统计"""
 
     def __init__(self, session: AsyncSession):
         self.session = session
+
+    async def resolve_season(self, season: str | None) -> str | None:
+        """解析目标赛季：'all' 返回 None（不过滤），空串读取默认当前赛季，其余返回大写编码"""
+        cleaned = (season or "").strip()
+        if cleaned.lower() == "all":
+            return None
+        if cleaned:
+            return cleaned.upper()
+        try:
+            res = await self.session.execute(
+                text(
+                    "select season_code from dim_season "
+                    "where is_current = 1 order by sort_order desc limit 1"
+                )
+            )
+            code = res.scalar()
+            return str(code) if code else "S1"
+        except Exception:
+            return "S1"
+
+    async def list_seasons(self) -> dict:
+        """查询赛季列表、各赛季对局规模及默认当前赛季编码"""
+        try:
+            sql = """
+                select
+                    ds.season_code as code,
+                    ds.season_name as name,
+                    ds.start_time,
+                    ds.end_time,
+                    ds.is_current,
+                    count(fm.match_id) as matches,
+                    max(fm.match_date) as latest_date
+                from dim_season ds
+                left join fact_match fm on fm.season = ds.season_code
+                group by
+                    ds.season_code,
+                    ds.season_name,
+                    ds.start_time,
+                    ds.end_time,
+                    ds.is_current,
+                    ds.sort_order
+                order by ds.sort_order asc, ds.season_code asc
+            """
+            rows = (await self.session.execute(text(sql))).mappings().fetchall()
+        except Exception:
+            rows = []
+
+        if not rows:
+            total_res = await self.session.execute(
+                text("select count(*) from fact_match")
+            )
+            total_cnt = int(total_res.scalar() or 0)
+            return {
+                "current": "S1",
+                "total_matches": total_cnt,
+                "seasons": [
+                    {
+                        "code": "S1",
+                        "name": "S1 赛季",
+                        "start_time": "2026-10-01 00:00:00",
+                        "end_time": None,
+                        "is_current": True,
+                        "matches": total_cnt,
+                        "latest_date": None,
+                    }
+                ],
+            }
+
+        seasons_out = []
+        current_code = str(rows[0]["code"])
+        total_matches = 0
+        for row in rows:
+            cnt = int(row["matches"] or 0)
+            total_matches += cnt
+            is_curr = bool(row["is_current"])
+            if is_curr:
+                current_code = str(row["code"])
+            seasons_out.append(
+                {
+                    "code": str(row["code"]),
+                    "name": str(row["name"]),
+                    "start_time": str(row["start_time"]) if row["start_time"] else None,
+                    "end_time": str(row["end_time"]) if row["end_time"] else None,
+                    "is_current": is_curr,
+                    "matches": cnt,
+                    "latest_date": str(row["latest_date"])
+                    if row["latest_date"]
+                    else None,
+                }
+            )
+
+        return {
+            "current": current_code,
+            "total_matches": total_matches,
+            "seasons": seasons_out,
+        }
 
     async def list_players(
         self,
@@ -60,23 +154,22 @@ class DWStatsRepository:
         order: str = "desc",
         page: int = 1,
         page_size: int = 20,
+        season: str = "",
     ) -> dict:
-        """分页查询选手榜：服务端完成筛选、排序和分页，前端只消费结果"""
+        """分页查询选手榜：支持按赛季筛选、姓名搜索、场次下限与列头排序"""
 
-        # 排序列和方向都来自白名单，直接内插是安全的
+        target_season = await self.resolve_season(season)
         sort_column = PLAYER_SORT_COLUMNS[sort_by]
         direction = "desc" if order == "desc" else "asc"
         offset = (page - 1) * page_size
 
-        # 用 INSTR 做子串匹配而不是 LIKE，选手名里的 % _ 等字符不会被当成通配符
-        ranked_search_condition = (
-            "where instr(fmp.player_name, :search) > 0" if search else ""
-        )
-        search_condition = (
-            "where instr(player_name, :search) > 0" if search else ""
-        )
+        conditions = ["1 = 1"]
+        if target_season:
+            conditions.append("fm.season = :season")
+        if search:
+            conditions.append("instr(fmp.player_name, :search) > 0")
+        where_clause = "where " + " and ".join(conditions)
 
-        # 通过窗口函数为每位选手按对局时间倒序编号，同步聚合生涯指标与最近 8 场吃鸡率
         sql = f"""
             with ranked as (
                 select
@@ -84,11 +177,11 @@ class DWStatsRepository:
                     fmp.final_place,
                     row_number() over (
                         partition by fmp.player_name
-                        order by fm.match_date desc, fm.match_id desc
+                        order by fm.match_date desc, fm.slot_hour desc, fm.match_id desc
                     ) as rn
                 from fact_match_player fmp
-                left join fact_match fm on fm.match_id = fmp.match_id
-                {ranked_search_condition}
+                inner join fact_match fm on fm.match_id = fmp.match_id
+                {where_clause}
             )
             select
                 player_name as player,
@@ -105,32 +198,28 @@ class DWStatsRepository:
             order by {sort_column} {direction}, matches desc
             limit :page_size offset :offset
         """
-        result = await self.session.execute(
-            text(sql),
-            {
-                "search": search,
-                "min_matches": min_matches,
-                "page_size": page_size,
-                "offset": offset,
-            },
-        )
+        params = {
+            "season": target_season,
+            "search": search,
+            "min_matches": min_matches,
+            "page_size": page_size,
+            "offset": offset,
+        }
+        result = await self.session.execute(text(sql), params)
         rows = _float_rows(result.mappings().fetchall())
 
-        # 命中总数单独 count：分页器需要知道筛选后的总人数
         count_sql = f"""
             select count(*) as total
             from (
-                select player_name
-                from fact_match_player
-                {search_condition}
-                group by player_name
+                select fmp.player_name
+                from fact_match_player fmp
+                inner join fact_match fm on fm.match_id = fmp.match_id
+                {where_clause}
+                group by fmp.player_name
                 having count(*) >= :min_matches
             ) as filtered
         """
-        count_result = await self.session.execute(
-            text(count_sql),
-            {"search": search, "min_matches": min_matches},
-        )
+        count_result = await self.session.execute(text(count_sql), params)
         total = count_result.scalar() or 0
 
         return {
@@ -138,64 +227,96 @@ class DWStatsRepository:
             "total": total,
             "page": page,
             "page_size": page_size,
+            "season": target_season or "all",
         }
 
-    async def get_player(self, player_name: str) -> dict | None:
-        """查询单个选手的总指标和分棋手胜率明细，找不到时返回 None"""
+    async def get_player(self, player_name: str, season: str = "") -> dict | None:
+        """查询单个选手在指定赛季的总指标和分棋手胜率明细"""
+
+        target_season = await self.resolve_season(season)
+        season_clause = "and fm.season = :season" if target_season else ""
+        params = {"player_name": player_name, "season": target_season}
 
         summary_sql = f"""
-            select player_name as player, {_PLAYER_METRICS}
-            from fact_match_player
-            where player_name = :player_name
-            group by player_name
-        """
-        summary_result = await self.session.execute(
-            text(summary_sql),
-            {"player_name": player_name},
-        )
-        summary_rows = _float_rows(summary_result.mappings().fetchall())
-        if not summary_rows:
-            return None
-
-        # 分棋手胜率：该选手用过的每个棋手一行，按场次从高到低
-        lord_sql = """
             select
-                lord_name as lord,
+                fmp.player_name as player,
                 count(*) as matches,
-                sum(final_place = 1) as wins,
-                round(sum(final_place = 1) / count(*) * 100, 2) as win_rate,
-                round(sum(final_place <= 3) / count(*) * 100, 2) as top3_rate
-            from fact_match_player
-            where player_name = :player_name
-            group by lord_name
+                sum(fmp.final_place = 1) as wins,
+                round(sum(fmp.final_place = 1) / count(*) * 100, 2) as win_rate,
+                round(sum(fmp.final_place <= 3) / count(*) * 100, 2) as top3_rate,
+                round(avg(fmp.final_place), 2) as avg_place
+            from fact_match_player fmp
+            inner join fact_match fm on fm.match_id = fmp.match_id
+            where fmp.player_name = :player_name {season_clause}
+            group by fmp.player_name
+        """
+        summary_result = await self.session.execute(text(summary_sql), params)
+        summary_rows = _float_rows(summary_result.mappings().fetchall())
+
+        if not summary_rows:
+            # 若该选手在其他赛季存在而本赛季暂无出场，返回 0 场空档案而非 404，保障抽屉内切换赛季顺滑
+            exists_res = await self.session.execute(
+                text(
+                    "select 1 from fact_match_player where player_name = :player_name limit 1"
+                ),
+                {"player_name": player_name},
+            )
+            if exists_res.scalar() is None:
+                return None
+            return {
+                "player": player_name,
+                "matches": 0,
+                "wins": 0,
+                "win_rate": 0.0,
+                "top3_rate": 0.0,
+                "avg_place": 0.0,
+                "recent_matches": 0,
+                "recent_win_rate": 0.0,
+                "recent_8": {
+                    "matches": 0,
+                    "wins": 0,
+                    "win_rate": 0.0,
+                    "top3_rate": 0.0,
+                    "avg_place": 0.0,
+                    "records": [],
+                },
+                "lord_stats": [],
+            }
+
+        lord_sql = f"""
+            select
+                fmp.lord_name as lord,
+                count(*) as matches,
+                sum(fmp.final_place = 1) as wins,
+                round(sum(fmp.final_place = 1) / count(*) * 100, 2) as win_rate,
+                round(sum(fmp.final_place <= 3) / count(*) * 100, 2) as top3_rate
+            from fact_match_player fmp
+            inner join fact_match fm on fm.match_id = fmp.match_id
+            where fmp.player_name = :player_name {season_clause}
+            group by fmp.lord_name
             order by matches desc
         """
-        lord_result = await self.session.execute(
-            text(lord_sql),
-            {"player_name": player_name},
-        )
+        lord_result = await self.session.execute(text(lord_sql), params)
 
-        # 最近 8 场对局明细（按日期与场号倒序），用于计算近期吃鸡率与名次轨迹
-        recent_sql = """
+        recent_sql = f"""
             select
                 fm.match_id,
                 fm.match_date,
                 fmp.final_place as place,
                 fmp.lord_name as lord
             from fact_match_player fmp
-            left join fact_match fm on fm.match_id = fmp.match_id
-            where fmp.player_name = :player_name
-            order by fm.match_date desc, fmp.match_id desc
+            inner join fact_match fm on fm.match_id = fmp.match_id
+            where fmp.player_name = :player_name {season_clause}
+            order by fm.match_date desc, fm.slot_hour desc, fmp.match_id desc
             limit 8
         """
-        recent_result = await self.session.execute(
-            text(recent_sql),
-            {"player_name": player_name},
-        )
+        recent_result = await self.session.execute(text(recent_sql), params)
         recent_records = [
             {
                 "match_id": row["match_id"],
-                "match_date": str(row["match_date"]) if row["match_date"] is not None else "",
+                "match_date": str(row["match_date"])
+                if row["match_date"] is not None
+                else "",
                 "place": int(row["place"]),
                 "lord": row["lord"],
             }
@@ -204,8 +325,12 @@ class DWStatsRepository:
         recent_count = len(recent_records)
         recent_wins = sum(1 for item in recent_records if item["place"] == 1)
         recent_top3 = sum(1 for item in recent_records if item["place"] <= 3)
-        recent_win_rate = round(recent_wins / recent_count * 100, 2) if recent_count else 0.0
-        recent_top3_rate = round(recent_top3 / recent_count * 100, 2) if recent_count else 0.0
+        recent_win_rate = (
+            round(recent_wins / recent_count * 100, 2) if recent_count else 0.0
+        )
+        recent_top3_rate = (
+            round(recent_top3 / recent_count * 100, 2) if recent_count else 0.0
+        )
         recent_avg_place = (
             round(sum(item["place"] for item in recent_records) / recent_count, 2)
             if recent_count
@@ -236,28 +361,36 @@ class DWStatsRepository:
         match_date: str = "",
         days_offset: int = 0,
         days_limit: int = 7,
+        season: str = "",
     ) -> dict:
-        """按完整自然日分批查询对局记录：同一天永不拆断，每场附带六人明细与冠军
+        """按完整自然日分批查询对局记录：支持按赛季隔离"""
 
-        筛选在服务端完成：search 匹配任意参赛选手，faction 匹配禁用阵营，
-        lord 匹配出场棋手，slot_hour 匹配对局小时，match_date 精确筛选某一天
-        """
-
+        target_season = await self.resolve_season(season)
+        season_condition = "and fact_match.season = :season" if target_season else ""
         search_condition = (
             "and exists (select 1 from fact_match_player fp"
             " where fp.match_id = fact_match.match_id"
-            " and instr(fp.player_name, :search) > 0)" if search else ""
+            " and instr(fp.player_name, :search) > 0)"
+            if search
+            else ""
         )
         lord_condition = (
             "and exists (select 1 from fact_match_player fp2"
             " where fp2.match_id = fact_match.match_id"
-            " and fp2.lord_name = :lord)" if lord else ""
+            " and fp2.lord_name = :lord)"
+            if lord
+            else ""
         )
-        faction_condition = "and fact_match.banned_faction = :faction" if faction else ""
-        hour_condition = "and fact_match.slot_hour = :slot_hour" if slot_hour is not None else ""
+        faction_condition = (
+            "and fact_match.banned_faction = :faction" if faction else ""
+        )
+        hour_condition = (
+            "and fact_match.slot_hour = :slot_hour" if slot_hour is not None else ""
+        )
         date_condition = "and fact_match.match_date = :match_date" if match_date else ""
 
         base_params = {
+            "season": target_season,
             "search": search,
             "faction": faction,
             "lord": lord,
@@ -265,9 +398,9 @@ class DWStatsRepository:
             "match_date": match_date,
         }
 
-        # 先按除 match_date 外的条件汇总所有可选日期与每日场次，供日期下拉随时切换
         where_without_date = (
-            f"where 1 = 1 {search_condition} {lord_condition} {faction_condition} {hour_condition}"
+            f"where 1 = 1 {season_condition} {search_condition} "
+            f"{lord_condition} {faction_condition} {hour_condition}"
         )
         all_dates_sql = f"""
             select fact_match.match_date, count(*) as day_matches
@@ -282,7 +415,6 @@ class DWStatsRepository:
             for row in all_dates_result.fetchall()
         ]
 
-        # 若指定了某一天，则目标日期桶只保留该日，否则直接复用全部命中日期桶
         target_buckets = (
             [item for item in available_dates if item["date"] == match_date]
             if match_date
@@ -296,7 +428,9 @@ class DWStatsRepository:
         loaded_days = len(sliced_buckets)
         next_offset = days_offset + loaded_days
         remaining_days = max(0, total_days - next_offset)
-        remaining_matches = sum(item["matches"] for item in target_buckets[next_offset:])
+        remaining_matches = sum(
+            item["matches"] for item in target_buckets[next_offset:]
+        )
 
         where = f"{where_without_date} {date_condition}"
         rows: list[dict] = []
@@ -304,6 +438,7 @@ class DWStatsRepository:
             sql = f"""
                 select
                     fact_match.match_id,
+                    fact_match.season,
                     fact_match.match_date,
                     fact_match.slot_hour,
                     fact_match.banned_faction,
@@ -313,7 +448,12 @@ class DWStatsRepository:
                 left join fact_match_player on fact_match_player.match_id = fact_match.match_id
                 {where}
                 and fact_match.match_date in :selected_dates
-                group by fact_match.match_id, fact_match.match_date, fact_match.slot_hour, fact_match.banned_faction
+                group by
+                    fact_match.match_id,
+                    fact_match.season,
+                    fact_match.match_date,
+                    fact_match.slot_hour,
+                    fact_match.banned_faction
                 order by fact_match.match_date desc, fact_match.slot_hour desc, fact_match.match_id desc
             """
             result = await self.session.execute(
@@ -322,7 +462,6 @@ class DWStatsRepository:
             )
             rows = _float_rows(result.mappings().fetchall())
 
-        # 只取本批场次的六人明细，一次 in 查询后在内存里归组
         match_ids = [row["match_id"] for row in rows]
         players: dict[str, list[dict]] = {match_id: [] for match_id in match_ids}
         if match_ids:
@@ -348,9 +487,10 @@ class DWStatsRepository:
         for row in rows:
             row["players"] = players[row["match_id"]]
             row["match_date"] = str(row["match_date"])
-            row["slot_hour"] = int(row["slot_hour"]) if row["slot_hour"] is not None else 0
+            row["slot_hour"] = (
+                int(row["slot_hour"]) if row["slot_hour"] is not None else 0
+            )
 
-        # 禁用阵营、棋手与小时下拉的真值来自数据库，目录变化时页面自适应
         faction_result = await self.session.execute(
             text("select faction_name from dim_faction order by faction_name")
         )
@@ -361,8 +501,12 @@ class DWStatsRepository:
         )
         lords = [row[0] for row in lord_list_result.fetchall()]
 
+        hours_where = "where season = :season" if target_season else ""
         hours_result = await self.session.execute(
-            text("select distinct slot_hour from fact_match order by slot_hour desc")
+            text(
+                f"select distinct slot_hour from fact_match {hours_where} order by slot_hour desc"
+            ),
+            {"season": target_season},
         )
         hours = [int(row[0]) for row in hours_result.fetchall() if row[0] is not None]
 
@@ -377,95 +521,127 @@ class DWStatsRepository:
             "lords": lords,
             "hours": hours,
             "dates": available_dates,
+            "season": target_season or "all",
         }
 
-    async def get_overview(self) -> dict:
-        """查询数仓全局概况：总对局数、选手数、棋手数与最新对局日期"""
+    async def get_overview(self, season: str = "") -> dict:
+        """查询指定赛季或全赛季概况：总对局数、选手数、棋手数与最新对局日期"""
 
-        sql = """
+        target_season = await self.resolve_season(season)
+        fm_where = "where season = :season" if target_season else ""
+        fmp_where = "where fm.season = :season" if target_season else ""
+
+        sql = f"""
             select
-                (select count(*) from fact_match) as matches,
-                (select count(distinct player_name) from fact_match_player) as players,
-                (select count(*) from dim_lord) as lords,
-                (select max(match_date) from fact_match) as latest_date
+                (select count(*) from fact_match {fm_where}) as matches,
+                (
+                    select count(distinct fmp.player_name)
+                    from fact_match_player fmp
+                    inner join fact_match fm on fm.match_id = fmp.match_id
+                    {fmp_where}
+                ) as players,
+                (select count(*) from dim_lord where is_enabled = 1) as lords,
+                (select max(match_date) from fact_match {fm_where}) as latest_date
         """
-        result = await self.session.execute(text(sql))
+        result = await self.session.execute(text(sql), {"season": target_season})
         row = result.mappings().fetchone()
         if not row:
-            return {"matches": 0, "players": 0, "lords": 0, "latest_date": None}
+            return {
+                "season": target_season or "all",
+                "matches": 0,
+                "players": 0,
+                "lords": 0,
+                "latest_date": None,
+            }
         return {
+            "season": target_season or "all",
             "matches": int(row["matches"] or 0),
             "players": int(row["players"] or 0),
             "lords": int(row["lords"] or 0),
-            "latest_date": str(row["latest_date"]) if row["latest_date"] is not None else None,
+            "latest_date": str(row["latest_date"])
+            if row["latest_date"] is not None
+            else None,
         }
 
-    async def get_lord(self, lord_name: str) -> dict | None:
-        """查询单个棋手的总指标及各选手使用该棋手的表现明细"""
+    async def get_lord(self, lord_name: str, season: str = "") -> dict | None:
+        """查询单个棋手在指定赛季的总指标及各选手使用该棋手的表现明细"""
 
-        summary_sql = """
+        target_season = await self.resolve_season(season)
+        season_clause = "and fm.season = :season" if target_season else ""
+        params = {"lord_name": lord_name, "season": target_season}
+
+        summary_sql = f"""
+            with season_entries as (
+                select fmp.match_id, fmp.lord_name, fmp.final_place
+                from fact_match_player fmp
+                inner join fact_match fm on fm.match_id = fmp.match_id
+                where fmp.lord_name = :lord_name {season_clause}
+            )
             select
                 dim_lord.lord_name as lord,
-                count(fact_match_player.match_id) as matches,
-                coalesce(sum(fact_match_player.final_place = 1), 0) as wins,
+                count(se.match_id) as matches,
+                coalesce(sum(se.final_place = 1), 0) as wins,
                 coalesce(
-                    round(
-                        sum(fact_match_player.final_place = 1)
-                            / count(fact_match_player.match_id) * 100, 2
-                    ), 0
+                    round(sum(se.final_place = 1) / nullif(count(se.match_id), 0) * 100, 2),
+                    0
                 ) as win_rate,
                 coalesce(
-                    round(
-                        sum(fact_match_player.final_place <= 3)
-                            / count(fact_match_player.match_id) * 100, 2
-                    ), 0
+                    round(sum(se.final_place <= 3) / nullif(count(se.match_id), 0) * 100, 2),
+                    0
                 ) as top3_rate,
-                coalesce(round(avg(fact_match_player.final_place), 2), 0) as avg_place
+                coalesce(round(avg(se.final_place), 2), 0) as avg_place
             from dim_lord
-            left join fact_match_player on fact_match_player.lord_name = dim_lord.lord_name
+            left join season_entries se on se.lord_name = dim_lord.lord_name
             where dim_lord.lord_name = :lord_name
             group by dim_lord.lord_name
         """
-        summary_result = await self.session.execute(
-            text(summary_sql),
-            {"lord_name": lord_name},
-        )
+        summary_result = await self.session.execute(text(summary_sql), params)
         summary_rows = _float_rows(summary_result.mappings().fetchall())
         if not summary_rows:
             return None
 
         players_sql = f"""
-            select player_name as player, {_PLAYER_METRICS}
-            from fact_match_player
-            where lord_name = :lord_name
-            group by player_name
+            select
+                fmp.player_name as player,
+                count(*) as matches,
+                sum(fmp.final_place = 1) as wins,
+                round(sum(fmp.final_place = 1) / count(*) * 100, 2) as win_rate,
+                round(sum(fmp.final_place <= 3) / count(*) * 100, 2) as top3_rate,
+                round(avg(fmp.final_place), 2) as avg_place
+            from fact_match_player fmp
+            inner join fact_match fm on fm.match_id = fmp.match_id
+            where fmp.lord_name = :lord_name {season_clause}
+            group by fmp.player_name
             order by matches desc, win_rate desc
         """
-        players_result = await self.session.execute(
-            text(players_sql),
-            {"lord_name": lord_name},
-        )
+        players_result = await self.session.execute(text(players_sql), params)
 
         return {
             **summary_rows[0],
             "player_stats": _float_rows(players_result.mappings().fetchall()),
         }
 
-    async def get_dashboard(self) -> dict:
-        """查询数据大盘所需的全局聚合数据：概况、禁用阵营分布与火热选手"""
+    async def get_dashboard(self, season: str = "") -> dict:
+        """查询数据大盘在指定赛季下的聚合数据：概况、禁用阵营分布、火热选手与棋手榜"""
 
-        overview = await self.get_overview()
+        target_season = await self.resolve_season(season)
+        overview = await self.get_overview(season=season)
 
-        faction_sql = """
+        faction_join_season = "and fact_match.season = :season" if target_season else ""
+        faction_sql = f"""
             select
                 dim_faction.faction_name as faction,
                 count(fact_match.match_id) as matches
             from dim_faction
-            left join fact_match on fact_match.banned_faction = dim_faction.faction_name
+            left join fact_match
+                on fact_match.banned_faction = dim_faction.faction_name
+                {faction_join_season}
             group by dim_faction.faction_name
             order by matches desc, dim_faction.faction_name asc
         """
-        faction_result = await self.session.execute(text(faction_sql))
+        faction_result = await self.session.execute(
+            text(faction_sql), {"season": target_season}
+        )
         banned_factions = [
             {
                 "faction": row["faction"],
@@ -474,18 +650,19 @@ class DWStatsRepository:
             for row in faction_result.mappings().fetchall()
         ]
 
-        # 近期火热选手 Top 8：总场次 >= 5 的选手按近 8 场吃鸡率降序
-        hot_sql = """
+        hot_where = "where fm.season = :season" if target_season else ""
+        hot_sql = f"""
             with ranked as (
                 select
                     fmp.player_name,
                     fmp.final_place,
                     row_number() over (
                         partition by fmp.player_name
-                        order by fm.match_date desc, fm.match_id desc
+                        order by fm.match_date desc, fm.slot_hour desc, fm.match_id desc
                     ) as rn
                 from fact_match_player fmp
-                left join fact_match fm on fm.match_id = fmp.match_id
+                inner join fact_match fm on fm.match_id = fmp.match_id
+                {hot_where}
             )
             select
                 player_name as player,
@@ -503,9 +680,11 @@ class DWStatsRepository:
             order by recent_win_rate desc, win_rate desc, matches desc
             limit 8
         """
-        hot_result = await self.session.execute(text(hot_sql))
+        hot_result = await self.session.execute(
+            text(hot_sql), {"season": target_season}
+        )
         hot_players = _float_rows(hot_result.mappings().fetchall())
-        lords = await self.list_lords()
+        lords = await self.list_lords(season=season)
 
         return {
             "overview": overview,
@@ -514,33 +693,36 @@ class DWStatsRepository:
             "lords": lords,
         }
 
-    async def list_lords(self) -> list[dict]:
-        """查询全部棋手的胜率榜，按吃鸡率降序返回"""
+    async def list_lords(self, season: str = "") -> list[dict]:
+        """查询指定赛季或全赛季全部棋手的胜率榜，按吃鸡率降序返回"""
 
-        # left join dim_lord：从未被选用的棋手也保留在榜单上，指标归零
-        # 而不是直接从聚合结果里消失
-        sql = """
+        target_season = await self.resolve_season(season)
+        season_where = "where fm.season = :season" if target_season else ""
+        sql = f"""
+            with season_entries as (
+                select fmp.match_id, fmp.lord_name, fmp.final_place
+                from fact_match_player fmp
+                inner join fact_match fm on fm.match_id = fmp.match_id
+                {season_where}
+            )
             select
                 dim_lord.lord_name as lord,
-                count(fact_match_player.match_id) as matches,
-                coalesce(sum(fact_match_player.final_place = 1), 0) as wins,
+                count(se.match_id) as matches,
+                coalesce(sum(se.final_place = 1), 0) as wins,
                 coalesce(
-                    round(
-                        sum(fact_match_player.final_place = 1)
-                            / count(fact_match_player.match_id) * 100, 2
-                    ), 0
+                    round(sum(se.final_place = 1) / nullif(count(se.match_id), 0) * 100, 2),
+                    0
                 ) as win_rate,
                 coalesce(
-                    round(
-                        sum(fact_match_player.final_place <= 3)
-                            / count(fact_match_player.match_id) * 100, 2
-                    ), 0
+                    round(sum(se.final_place <= 3) / nullif(count(se.match_id), 0) * 100, 2),
+                    0
                 ) as top3_rate,
-                coalesce(round(avg(fact_match_player.final_place), 2), 0) as avg_place
+                coalesce(round(avg(se.final_place), 2), 0) as avg_place
             from dim_lord
-            left join fact_match_player on fact_match_player.lord_name = dim_lord.lord_name
+            left join season_entries se on se.lord_name = dim_lord.lord_name
+            where (dim_lord.is_enabled = 1 or se.match_id is not null)
             group by dim_lord.lord_name
             order by win_rate desc, matches desc
         """
-        result = await self.session.execute(text(sql))
+        result = await self.session.execute(text(sql), {"season": target_season})
         return _float_rows(result.mappings().fetchall())
