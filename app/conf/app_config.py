@@ -94,6 +94,8 @@ class AppConfig:
     logging: LoggingConfig
     db_meta: DBConfig
     db_dw: DBConfig
+    db_admin: DBConfig
+    db_admin_dw: DBConfig
     qdrant: QdrantConfig
     embedding: EmbeddingConfig
     es: ESConfig
@@ -105,7 +107,9 @@ project_root = Path(__file__).parents[2]
 config_file = project_root / "conf" / "app_config.yaml"
 
 # 先读取本地 .env，让 YAML 中的 ${oc.env:...} 可以解析到敏感配置
-load_dotenv(project_root / ".env")
+# interpolate 必须关闭：Argon2id 哈希形如 $argon2id$v=19$... 含 $ 字符，
+# 开启插值会把哈希分段误当作环境变量引用展开导致口令哈希损坏
+load_dotenv(project_root / ".env", interpolate=False)
 
 # 读取 YAML 配置内容
 context = OmegaConf.load(config_file)

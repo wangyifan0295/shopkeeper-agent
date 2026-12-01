@@ -782,7 +782,8 @@ def _evaluate_dual_head(
 
 @dataclass
 class _TrainedModelSnapshot:
-    signature: tuple[str, int, str]
+    # 签名 = (赛季范围键, 总场次, 最新对局编号, 数据变更代次)
+    signature: tuple[str, int, str, int]
     total_matches: int
     ordered_matches: list[dict]
     match_index_by_id: dict[str, int]
@@ -801,6 +802,14 @@ class WinRatePredictService:
     def __init__(self) -> None:
         self._snapshots: dict[str, _TrainedModelSnapshot] = {}
         self._lock = asyncio.Lock()
+        # 数据变更代次：对局增删改或赛季切换后 +1，拼入缓存签名参与比对。
+        # 仅靠 (总场次, 最新 match_id) 签名会漏检历史场次被修改的情况，
+        # 代次一变即强制下次请求全量重训，彻底消除状态滞后
+        self._mutation_version: int = 0
+
+    def invalidate_cache(self) -> None:
+        """管理端写操作事务提交后调用：让全部已缓存模型立即失效"""
+        self._mutation_version += 1
 
     async def _ensure_model(
         self,
@@ -808,6 +817,8 @@ class WinRatePredictService:
         season: str = "",
     ) -> _TrainedModelSnapshot:
         signature = await repository.get_data_signature(season=season)
+        # 把数据变更代次拼进缓存签名：管理端任何写操作都会让旧缓存全部失配
+        signature = (*signature, self._mutation_version)
         scope_key = signature[0]
         cached = self._snapshots.get(scope_key)
         if cached is not None and cached.signature == signature:
@@ -815,6 +826,7 @@ class WinRatePredictService:
 
         async with self._lock:
             signature = await repository.get_data_signature(season=season)
+            signature = (*signature, self._mutation_version)
             scope_key = signature[0]
             cached = self._snapshots.get(scope_key)
             if cached is not None and cached.signature == signature:

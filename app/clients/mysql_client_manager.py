@@ -56,7 +56,13 @@ class MySQLClientManager:
 # 一套连元数据库，一套连数仓模拟库
 # 后续由不同 repository 按职责分别使用
 meta_mysql_client_manager = MySQLClientManager(app_config.db_meta)
+# 前台数仓池：dw_readonly 最小权限只读账号，物理杜绝写操作
 dw_mysql_client_manager = MySQLClientManager(app_config.db_dw)
+
+# 管理端专用读写池：仅注入给 /api/admin/* 路由与数据导入脚本
+# admin_dw 连 dw 数仓负责维表与对局增删改，admin 连独立审计库负责审计日志
+admin_dw_mysql_client_manager = MySQLClientManager(app_config.db_admin_dw)
+admin_mysql_client_manager = MySQLClientManager(app_config.db_admin)
 
 if __name__ == "__main__":
     dw_mysql_client_manager.init()

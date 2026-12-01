@@ -14,7 +14,7 @@ from pathlib import Path
 
 from sqlalchemy import text
 
-from app.clients.mysql_client_manager import dw_mysql_client_manager
+from app.clients.mysql_client_manager import admin_dw_mysql_client_manager
 from app.scripts.migrate_seasons import ensure_season_schema
 
 # DDL 文件默认位置 项目内 docker/mysql/dw.sql
@@ -162,9 +162,9 @@ async def import_data(
     data = load_source(source_path)
     faction_rows, lord_rows = build_dimension_rows(data)
 
-    dw_mysql_client_manager.init()
+    admin_dw_mysql_client_manager.init()
     try:
-        async with dw_mysql_client_manager.engine.begin() as conn:
+        async with admin_dw_mysql_client_manager.engine.begin() as conn:
             saved_seasons: list[dict] = []
             try:
                 saved_seasons = await fetch_season_windows(conn)
@@ -222,7 +222,7 @@ async def import_data(
                 player_rows,
             )
     finally:
-        await dw_mysql_client_manager.close()
+        await admin_dw_mysql_client_manager.close()
 
     print(
         f"导入完成: 对局 {len(match_rows)} 场 玩家明细 {len(player_rows)} 行 "
@@ -243,9 +243,9 @@ async def import_incremental(
     data = load_source(source_path)
     faction_rows, lord_rows = build_dimension_rows(data)
 
-    dw_mysql_client_manager.init()
+    admin_dw_mysql_client_manager.init()
     try:
-        async with dw_mysql_client_manager.engine.begin() as conn:
+        async with admin_dw_mysql_client_manager.engine.begin() as conn:
             # 表不存在时才建(首次或换库) 已有表原样保留
             for statement in build_ddl_statements(ddl_path):
                 stripped = "\n".join(
@@ -315,7 +315,7 @@ async def import_incremental(
                     ],
                 )
     finally:
-        await dw_mysql_client_manager.close()
+        await admin_dw_mysql_client_manager.close()
 
     print(
         f"增量导入完成: 新增对局 {len(new_matches)} 场(共 {len(existing) + len(new_matches)} 场) "

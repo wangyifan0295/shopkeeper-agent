@@ -1,0 +1,206 @@
+"""
+存量 MySQL 环境一键安全加固脚本（幂等，可重复执行）
+
+面向已经初始化过数据卷的 MySQL 容器，用 root 账号执行一次即可完成：
+1. 创建管理端独立审计库 admin 与 admin_audit_log 审计表；
+2. 创建最小权限只读账号 dw_readonly（仅 dw 库 5 张业务表 SELECT）；
+3. 创建管理端读写账号 admin_rw（dw / admin / meta 三库读写）；
+4. 收敛 didilili 旧账号在 dw 库的残留 ALL 权限（保留 meta 库使用权）；
+5. 顺带校验 dw_readonly 确实无法执行 DELETE，输出自检结论。
+无需销毁现有对局数据卷。账号口令从项目根 .env 读取，
+保证数据库账号与应用配置永远同源。
+
+用法：
+    uv run python -m app.scripts.init_security_and_admin
+root 口令通过环境变量 INIT_MYSQL_ROOT_PASSWORD 提供，未提供时交互式隐藏输入。
+"""
+
+import asyncio
+import getpass
+import os
+import sys
+
+from sqlalchemy import text
+from sqlalchemy.engine import URL
+from sqlalchemy.ext.asyncio import create_async_engine
+
+from app.conf.app_config import app_config
+
+
+def _esc(value: str) -> str:
+    """转义口令里的特殊字符，避免拼进 DDL 时被误解析
+
+    CREATE USER ... IDENTIFIED BY 不支持绑定参数，DDL 里的口令只能以
+    转义后的字符串字面量嵌入；这里覆盖反斜杠与单引号两类破坏字符。
+    连接串一律用 URL.create 组装，不经此函数。
+    """
+    return value.replace("\\", "\\\\").replace("'", "\\'")
+
+
+def _require_env_password(name: str) -> str:
+    """从环境变量读取账号口令；缺失时给出明确指引并退出"""
+    value = os.environ.get(name, "").strip()
+    if not value:
+        print(f"缺少环境变量 {name}：请先在项目根 .env 中填写该账号口令")
+        sys.exit(1)
+    return value
+
+
+def _require_root_password() -> str:
+    """读取 root 口令：优先环境变量，否则交互式隐藏输入"""
+    value = os.environ.get("INIT_MYSQL_ROOT_PASSWORD", "").strip()
+    if value:
+        return value
+    print("请输入 MySQL root 口令（输入内容已隐藏）：")
+    return getpass.getpass("root password: ")
+
+
+# 与 docker/mysql/admin_security.sh 保持完全一致的审计表结构
+AUDIT_TABLE_DDL = """
+CREATE TABLE IF NOT EXISTS admin.admin_audit_log (
+    id             BIGINT AUTO_INCREMENT PRIMARY KEY COMMENT '审计流水主键',
+    request_id     VARCHAR(64)  NOT NULL COMMENT '关联请求追踪 ID',
+    actor          VARCHAR(64)  NOT NULL COMMENT '操作管理员标识',
+    action         VARCHAR(64)  NOT NULL COMMENT '动作编码，如 match.create / match.update / season.set_current',
+    target_type    VARCHAR(32)  NOT NULL COMMENT '对象类型：auth / season / lord / faction / match / cache',
+    target_id      VARCHAR(64)   NOT NULL DEFAULT '' COMMENT '目标业务主键，如 match_id 或 season_code',
+    summary        VARCHAR(255) NOT NULL COMMENT '简明中文操作摘要',
+    before_json    JSON         NULL     COMMENT '变更前完整数据快照',
+    after_json    JSON         NULL     COMMENT '变更后完整数据快照',
+    ip_address     VARCHAR(64)  NOT NULL DEFAULT '' COMMENT '客户端 IP',
+    created_at     DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '操作时间',
+    INDEX idx_created_at (created_at DESC),
+    INDEX idx_target (target_type, target_id),
+    INDEX idx_action (action)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='管理端全链路操作审计表'
+"""
+
+
+async def _grant_exists(conn, user: str, pattern: str) -> bool:
+    """检查某账号是否已有匹配 SHOW GRANTS 输出的授权行"""
+    rows = await conn.execute(text(f"SHOW GRANTS FOR {user}"))
+    for row in rows.fetchall():
+        if pattern in row[0]:
+            return True
+    return False
+
+
+async def main() -> None:
+    dw_host = app_config.db_dw.host
+    dw_port = app_config.db_dw.port
+    root_password = _require_root_password()
+    dw_readonly_password = _require_env_password("DW_READONLY_PASSWORD")
+    admin_rw_password = _require_env_password("ADMIN_RW_PASSWORD")
+
+    # root 连接不指定默认库，所有库名都用限定名写明
+    # 用 URL.create 组装连接串：口令含 @ : / # 等特殊字符也不会被破坏
+    engine = create_async_engine(
+        URL.create(
+            drivername="mysql+asyncmy",
+            username="root",
+            password=root_password,
+            host=dw_host,
+            port=dw_port,
+            query={"charset": "utf8mb4"},
+        )
+    )
+
+    async with engine.connect() as conn:
+        # ---- 1) 管理端独立审计库与审计表（幂等） ----
+        await conn.execute(
+            text(
+                "CREATE DATABASE IF NOT EXISTS admin "
+                "DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci"
+            )
+        )
+        await conn.execute(text(AUDIT_TABLE_DDL))
+
+        # ---- 2) 最小权限只读账号 dw_readonly ----
+        await conn.execute(
+            text(
+                "CREATE USER IF NOT EXISTS 'dw_readonly'@'%' "
+                f"IDENTIFIED BY '{_esc(dw_readonly_password)}'"
+            )
+        )
+        # 幂等更新口令：.env 改口令后重跑脚本即可生效
+        await conn.execute(
+            text(
+                "ALTER USER 'dw_readonly'@'%' "
+                f"IDENTIFIED BY '{_esc(dw_readonly_password)}'"
+            )
+        )
+        for table in (
+            "dim_season",
+            "dim_faction",
+            "dim_lord",
+            "fact_match",
+            "fact_match_player",
+        ):
+            await conn.execute(text(f"GRANT SELECT ON dw.{table} TO 'dw_readonly'@'%'"))
+
+        # ---- 3) 管理端读写账号 admin_rw ----
+        await conn.execute(
+            text(
+                "CREATE USER IF NOT EXISTS 'admin_rw'@'%' "
+                f"IDENTIFIED BY '{_esc(admin_rw_password)}'"
+            )
+        )
+        await conn.execute(
+            text(
+                "ALTER USER 'admin_rw'@'%' "
+                f"IDENTIFIED BY '{_esc(admin_rw_password)}'"
+            )
+        )
+        for database in ("dw", "admin", "meta"):
+            await conn.execute(
+                text(f"GRANT ALL PRIVILEGES ON {database}.* TO 'admin_rw'@'%'")
+            )
+
+        # ---- 4) 收敛旧账号 didilili 在 dw 库的残留权限（保留 meta 库） ----
+        if await _grant_exists(conn, "'didilili'@'%'", "ON `dw`.*"):
+            await conn.execute(text("REVOKE ALL PRIVILEGES ON dw.* FROM 'didilili'@'%'"))
+            print("已收敛 didilili 在 dw 库的全部权限（meta 库保持不变）")
+
+        await conn.execute(text("FLUSH PRIVILEGES"))
+        await conn.commit()
+
+    await engine.dispose()
+
+    # ---- 5) 自检：用 dw_readonly 连库验证只读物理隔离 ----
+    readonly_engine = create_async_engine(
+        URL.create(
+            drivername="mysql+asyncmy",
+            username="dw_readonly",
+            password=dw_readonly_password,
+            host=dw_host,
+            port=dw_port,
+            database="dw",
+            query={"charset": "utf8mb4"},
+        )
+    )
+    async with readonly_engine.connect() as conn:
+        ok_select = (
+            await conn.execute(text("select count(*) from dim_season"))
+        ).scalar()
+        print(f"自检：dw_readonly 可 SELECT dim_season（{ok_select} 行）")
+
+        try:
+            await conn.execute(text("delete from dim_season where 1=0"))
+            print("自检失败：dw_readonly 竟然可以执行 DELETE！")
+            sys.exit(1)
+        except Exception:
+            print("自检：dw_readonly 执行 DELETE 被数据库拒绝（符合预期）")
+
+        try:
+            await conn.execute(text("select count(*) from admin.admin_audit_log"))
+            print("自检失败：dw_readonly 竟然可以访问 admin 库！")
+            sys.exit(1)
+        except Exception:
+            print("自检：dw_readonly 访问 admin 库被数据库拒绝（符合预期）")
+    await readonly_engine.dispose()
+
+    print("init_security_and_admin：安全底座加固完成")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

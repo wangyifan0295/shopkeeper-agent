@@ -13,6 +13,8 @@ from decimal import Decimal
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.sql_guard import assert_safe_readonly_sql
+
 
 def _to_json_safe(value):
     """把数据库返回值转成可安全写入 JSON 列的基础类型"""
@@ -73,10 +75,14 @@ class DWMySQLRepository:
 
     async def validate(self, sql: str):
         """用 EXPLAIN 让数据库提前解析 SQL，发现语法 表名 字段名等错误"""
+        # 校验前先过只读防火墙：非 SELECT 或越权表在这里直接拦截，不再触达数据库
+        assert_safe_readonly_sql(sql)
         sql = f"explain {sql}"
         await self.session.execute(text(sql))
 
     async def run(self, sql: str) -> list[dict]:
         """执行最终 SQL，并把 SQLAlchemy 行对象转换成前端更易消费的字典列表"""
+        # 执行前再次过只读防火墙：防止校验到执行之间 SQL 被改写绕过校验
+        assert_safe_readonly_sql(sql)
         result = await self.session.execute(text(sql))
         return [dict(row) for row in result.mappings().fetchall()]
