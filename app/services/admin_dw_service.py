@@ -7,7 +7,7 @@
    （跨库写入无法与业务事务共进退，采用尽力而为 + 显式错误日志）；
 3. 缓存即时失效：对局增删改与赛季切换提交后调用 invalidate_cache()，
    下一次预测请求自动毫秒级重训最新全量数据；
-4. ES 值域无感增量同步：新选手昵称 / 主公 / 阵营 / 赛季通过
+4. ES 值域无感增量同步：新选手昵称 / 棋手 / 阵营 / 赛季通过
    BackgroundTasks 幂等写入 ES 值域索引，不 drop_index，问数全程零中断。
 """
 
@@ -141,7 +141,10 @@ class AdminDWService:
         return await self.repository.list_seasons()
 
     async def create_season(
-        self, payload: dict[str, Any], auth: AdminAuthContext, background_tasks: BackgroundTasks
+        self,
+        payload: dict[str, Any],
+        auth: AdminAuthContext,
+        background_tasks: BackgroundTasks,
     ) -> dict:
         code = payload["season_code"]
         async with self.repository.session.begin():
@@ -185,16 +188,12 @@ class AdminDWService:
         )
         return after
 
-    async def set_current_season(
-        self, code: str, auth: AdminAuthContext
-    ) -> dict:
+    async def set_current_season(self, code: str, auth: AdminAuthContext) -> dict:
         async with self.repository.session.begin():
             if not await self.repository.season_exists(code):
                 raise HTTPException(404, f"赛季 {code} 不存在")
             seasons = await self.repository.list_seasons()
-            previous = next(
-                (item for item in seasons if item["is_current"]), None
-            )
+            previous = next((item for item in seasons if item["is_current"]), None)
             await self.repository.set_current_season(code)
             after = await self.repository.get_season(code)
 
@@ -241,7 +240,7 @@ class AdminDWService:
         )
         return {"deleted": code}
 
-    # ==================== 主公维表 ====================
+    # ==================== 棋手维表 ====================
 
     async def list_lords(self) -> list[dict]:
         return await self.repository.list_lords()
@@ -251,7 +250,7 @@ class AdminDWService:
     ) -> dict:
         async with self.repository.session.begin():
             if await self.repository.lord_exists(name):
-                raise HTTPException(409, f"主公 {name} 已存在")
+                raise HTTPException(409, f"棋手 {name} 已存在")
             await self.repository.insert_lord(name)
             after = await self.repository.get_lord(name)
 
@@ -259,11 +258,11 @@ class AdminDWService:
             action="lord.create",
             target_type="lord",
             target_id=name,
-            summary=f"新增主公 {name}",
+            summary=f"新增棋手 {name}",
             after=after,
             auth=auth,
         )
-        # 新主公要能被 AI 问数立即检索到（维表目录 + 明细列两个入口）
+        # 新棋手要能被 AI 问数立即检索到（维表目录 + 明细列两个入口）
         self._schedule_es_sync(
             background_tasks, {COLUMN_LORD_NAME: {name}, COLUMN_PLAYER_LORD: {name}}
         )
@@ -275,7 +274,7 @@ class AdminDWService:
         async with self.repository.session.begin():
             before = await self.repository.get_lord(name)
             if before is None:
-                raise HTTPException(404, f"主公 {name} 不存在")
+                raise HTTPException(404, f"棋手 {name} 不存在")
             await self.repository.set_lord_enabled(name, enabled)
             after = await self.repository.get_lord(name)
 
@@ -283,7 +282,7 @@ class AdminDWService:
             action="lord.enable" if enabled else "lord.disable",
             target_type="lord",
             target_id=name,
-            summary=f"{'上架' if enabled else '下架'}主公 {name}",
+            summary=f"{'上架' if enabled else '下架'}棋手 {name}",
             before=before,
             after=after,
             auth=auth,
@@ -294,13 +293,13 @@ class AdminDWService:
         async with self.repository.session.begin():
             before = await self.repository.get_lord(name)
             if before is None:
-                raise HTTPException(404, f"主公 {name} 不存在")
+                raise HTTPException(404, f"棋手 {name} 不存在")
             # 事务内 FOR UPDATE 锁定统计登场次数，>0 时引导改用下架
             ref_count = await self.repository.lord_ref_count_for_update(name)
             if ref_count > 0:
                 raise HTTPException(
                     409,
-                    f"主公 {name} 已有 {ref_count} 场历史登场，不能删除，可改用下架",
+                    f"棋手 {name} 已有 {ref_count} 场历史登场，不能删除，可改用下架",
                 )
             await self.repository.delete_lord_row(name)
 
@@ -308,7 +307,7 @@ class AdminDWService:
             action="lord.delete",
             target_type="lord",
             target_id=name,
-            summary=f"删除零登场主公 {name}",
+            summary=f"删除零登场棋手 {name}",
             before=before,
             auth=auth,
         )
@@ -436,7 +435,9 @@ class AdminDWService:
         ]
 
         if not await self.repository.season_exists(header["season"]):
-            raise HTTPException(409, f"赛季 {header['season']} 不存在，请先在维表中创建")
+            raise HTTPException(
+                409, f"赛季 {header['season']} 不存在，请先在维表中创建"
+            )
         if header["banned_faction"] and not await self.repository.faction_exists(
             header["banned_faction"]
         ):
@@ -451,7 +452,7 @@ class AdminDWService:
         if missing_lords:
             raise HTTPException(
                 409,
-                f"主公 {'、'.join(sorted(set(missing_lords)))} 不存在，请先在维表中创建",
+                f"棋手 {'、'.join(sorted(set(missing_lords)))} 不存在，请先在维表中创建",
             )
         return header, seats
 

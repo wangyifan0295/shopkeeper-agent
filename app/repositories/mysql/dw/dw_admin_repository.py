@@ -1,7 +1,7 @@
 """
 管理端数仓读写仓储
 
-面向 /api/admin/* 提供维表（赛季/主公/阵营）与 6 人对局的事实级增删改查：
+面向 /api/admin/* 提供维表（赛季/棋手/阵营）与 6 人对局的事实级增删改查：
 - 所有跨表写操作由 Service 层包在同一个事务里执行，保证主从表原子一致；
 - 维表删除保护（引用数 FOR UPDATE 检查）也在本层提供原语，由 Service 编排；
 - 列表查询附带引用统计（对局数、登场次数、被禁场次），供前端直接展示。
@@ -144,10 +144,10 @@ class DWAdminRepository:
             text("delete from dim_season where season_code = :code"), {"code": code}
         )
 
-    # ==================== 主公维表 ====================
+    # ==================== 棋手维表 ====================
 
     async def list_lords(self) -> list[dict]:
-        """全部主公 + 历史登场总次数，启用优先再按登场数排序"""
+        """全部棋手 + 历史登场总次数，启用优先再按登场数排序"""
         rows = (
             (
                 await self.session.execute(
@@ -168,7 +168,7 @@ class DWAdminRepository:
         return [_row_to_dict(row) for row in rows]
 
     async def get_lord(self, name: str) -> dict | None:
-        """按名称取单个主公（含登场计数），不存在返回 None"""
+        """按名称取单个棋手（含登场计数），不存在返回 None"""
         row = (
             (
                 await self.session.execute(
@@ -190,7 +190,7 @@ class DWAdminRepository:
         return _row_to_dict(row) if row else None
 
     async def lord_exists(self, name: str) -> bool:
-        """主公名称是否已存在（新增去重与对局引用校验共用）"""
+        """棋手名称是否已存在（新增去重与对局引用校验共用）"""
         return (
             await self.session.execute(
                 text("select 1 from dim_lord where lord_name = :name"), {"name": name}
@@ -198,7 +198,7 @@ class DWAdminRepository:
         ).scalar() is not None
 
     async def lord_ref_count_for_update(self, name: str) -> int:
-        """事务内锁定统计主公历史登场次数，供删除保护判断"""
+        """事务内锁定统计棋手历史登场次数，供删除保护判断"""
         return int(
             (
                 await self.session.execute(
@@ -213,21 +213,21 @@ class DWAdminRepository:
         )
 
     async def insert_lord(self, name: str) -> None:
-        """新增主公，默认启用"""
+        """新增棋手，默认启用"""
         await self.session.execute(
             text("insert into dim_lord (lord_name, is_enabled) values (:name, 1)"),
             {"name": name},
         )
 
     async def set_lord_enabled(self, name: str, enabled: bool) -> None:
-        """切换主公上架 / 下架状态"""
+        """切换棋手上架 / 下架状态"""
         await self.session.execute(
             text("update dim_lord set is_enabled = :enabled where lord_name = :name"),
             {"enabled": 1 if enabled else 0, "name": name},
         )
 
     async def delete_lord_row(self, name: str) -> None:
-        """删除主公行（调用前必须已确认登场次数为 0）"""
+        """删除棋手行（调用前必须已确认登场次数为 0）"""
         await self.session.execute(
             text("delete from dim_lord where lord_name = :name"), {"name": name}
         )
@@ -304,14 +304,18 @@ class DWAdminRepository:
     async def insert_faction(self, name: str) -> None:
         """新增阵营，默认启用"""
         await self.session.execute(
-            text("insert into dim_faction (faction_name, is_enabled) values (:name, 1)"),
+            text(
+                "insert into dim_faction (faction_name, is_enabled) values (:name, 1)"
+            ),
             {"name": name},
         )
 
     async def set_faction_enabled(self, name: str, enabled: bool) -> None:
         """切换阵营上架 / 下架状态"""
         await self.session.execute(
-            text("update dim_faction set is_enabled = :enabled where faction_name = :name"),
+            text(
+                "update dim_faction set is_enabled = :enabled where faction_name = :name"
+            ),
             {"enabled": 1 if enabled else 0, "name": name},
         )
 
@@ -351,7 +355,7 @@ class DWAdminRepository:
             conditions.append("fm.banned_faction = :faction")
             params["faction"] = faction
         if search:
-            # 选手 / 主公搜索：任一座位命中即算该场命中
+            # 选手 / 棋手搜索：任一座位命中即算该场命中
             conditions.append(
                 "exists (select 1 from fact_match_player fmp "
                 "where fmp.match_id = fm.match_id "
@@ -364,9 +368,7 @@ class DWAdminRepository:
         total = int(
             (
                 await self.session.execute(
-                    text(
-                        f"select count(*) from fact_match fm {where_clause}"
-                    ),
+                    text(f"select count(*) from fact_match fm {where_clause}"),
                     params,
                 )
             ).scalar()
@@ -524,9 +526,7 @@ class DWAdminRepository:
             [{**seat, "match_id": match_id} for seat in seats],
         )
 
-    async def update_match_row(
-        self, match_id: str, header: dict[str, Any]
-    ) -> None:
+    async def update_match_row(self, match_id: str, header: dict[str, Any]) -> None:
         """更新对局头信息（主键 match_id 不可改）"""
         await self.session.execute(
             text(

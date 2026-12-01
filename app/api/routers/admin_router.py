@@ -3,7 +3,7 @@
 
 挂载于 /api/admin 前缀下的全部管理接口：
 - 认证会话：登录（限流 + 防爆破锁 + 恒定耗时校验）/ 登出（代次失效）/ 自检
-- 赛季、主公、阵营维表的增删改与上下架（外键引用保护）
+- 赛季、棋手、阵营维表的增删改与上下架（外键引用保护）
 - 6 人对局的事务级增删改查（6 席位严格完备校验）
 - 审计流水分页查询与手动缓存刷新
 除登录外全部经由 require_admin 守卫（HttpOnly Cookie JWT + CSRF 双重校验）。
@@ -97,7 +97,10 @@ class SeasonBase(BaseModel):
 
 class SeasonCreateRequest(SeasonBase):
     season_code: str = Field(
-        min_length=1, max_length=16, pattern=r"^[A-Z0-9_-]+$", description="赛季编码，如 S3"
+        min_length=1,
+        max_length=16,
+        pattern=r"^[A-Z0-9_-]+$",
+        description="赛季编码，如 S3",
     )
 
 
@@ -106,7 +109,7 @@ class SeasonUpdateRequest(SeasonBase):
 
 
 class NameCreateRequest(BaseModel):
-    """主公 / 阵营新增请求体"""
+    """棋手 / 阵营新增请求体"""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -124,7 +127,7 @@ class SeatInput(BaseModel):
 
     seat: int = Field(ge=1, le=6, description="座位号 1-6")
     player_name: str = Field(min_length=1, max_length=50, description="选手昵称")
-    lord_name: str = Field(min_length=1, max_length=20, description="所选主公")
+    lord_name: str = Field(min_length=1, max_length=20, description="所选棋手")
     final_place: int = Field(ge=1, le=6, description="最终名次 1-6")
 
 
@@ -300,14 +303,14 @@ async def delete_season_handler(
     return await service.delete_season(code, auth)
 
 
-# ==================== 主公维表 ====================
+# ==================== 棋手维表 ====================
 
 
 @admin_router.get("/lords")
 async def list_lords_handler(
     service: Annotated[AdminDWService, Depends(get_admin_dw_service)],
 ):
-    """全部主公列表（含启用状态与历史登场总次数）"""
+    """全部棋手列表（含启用状态与历史登场总次数）"""
     return {"lords": await service.list_lords()}
 
 
@@ -318,7 +321,7 @@ async def create_lord_handler(
     auth: AdminAuthDep,
     service: Annotated[AdminDWService, Depends(get_admin_dw_service)],
 ):
-    """新增主公"""
+    """新增棋手"""
     return await service.create_lord(payload.name.strip(), auth, background_tasks)
 
 
@@ -329,7 +332,7 @@ async def set_lord_enabled_handler(
     auth: AdminAuthDep,
     service: Annotated[AdminDWService, Depends(get_admin_dw_service)],
 ):
-    """切换主公上架 / 下架状态"""
+    """切换棋手上架 / 下架状态"""
     return await service.set_lord_enabled(name, payload.is_enabled, auth)
 
 
@@ -339,7 +342,7 @@ async def delete_lord_handler(
     auth: AdminAuthDep,
     service: Annotated[AdminDWService, Depends(get_admin_dw_service)],
 ):
-    """删除主公（仅历史登场次数为 0 时允许）"""
+    """删除棋手（仅历史登场次数为 0 时允许）"""
     return await service.delete_lord(name, auth)
 
 
@@ -396,7 +399,7 @@ async def list_matches_handler(
     date_from: Annotated[str, Query(description="日期下限 YYYY-MM-DD")] = "",
     date_to: Annotated[str, Query(description="日期上限 YYYY-MM-DD")] = "",
     faction: Annotated[str, Query(description="禁用阵营筛选")] = "",
-    search: Annotated[str, Query(description="选手 / 主公关键词")] = "",
+    search: Annotated[str, Query(description="选手 / 棋手关键词")] = "",
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(ge=1, le=100)] = 20,
 ):
@@ -441,7 +444,9 @@ async def update_match_handler(
     service: Annotated[AdminDWService, Depends(get_admin_dw_service)],
 ):
     """编辑对局与 6 人席位明细（主键不可改，事务内覆盖明细并记快照）"""
-    return await service.update_match(match_id, payload.model_dump(), auth, background_tasks)
+    return await service.update_match(
+        match_id, payload.model_dump(), auth, background_tasks
+    )
 
 
 @admin_router.delete("/matches/{match_id}")
