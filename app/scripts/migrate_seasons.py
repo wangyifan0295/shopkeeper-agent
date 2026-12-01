@@ -15,7 +15,7 @@ from datetime import datetime
 
 from sqlalchemy import text
 
-from app.clients.mysql_client_manager import dw_mysql_client_manager
+from app.clients.mysql_client_manager import admin_dw_mysql_client_manager
 
 DEFAULT_SEASONS = [
     {
@@ -167,9 +167,9 @@ async def run_migration(
     end_str: str | None = None,
     set_current: bool = False,
 ) -> None:
-    dw_mysql_client_manager.init()
+    admin_dw_mysql_client_manager.init()
     try:
-        async with dw_mysql_client_manager.engine.begin() as conn:
+        async with admin_dw_mysql_client_manager.engine.begin() as conn:
             await ensure_season_schema(conn)
 
             if season_code:
@@ -280,7 +280,7 @@ async def run_migration(
                 .fetchall()
             )
     finally:
-        await dw_mysql_client_manager.close()
+        await admin_dw_mysql_client_manager.close()
 
     print("多赛季表结构就绪，当前各赛季配置与对局统计：")
     for row in summary_rows:
