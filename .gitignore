@@ -63,3 +63,4 @@ docker/embedding/
 
 # Hallmark 设计工具缓存
 .hallmark/
+data/
