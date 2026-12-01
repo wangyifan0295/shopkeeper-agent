@@ -10,31 +10,31 @@ logging:
     level: INFO
 
 db_meta:
-  host: localhost
+  host: 127.0.0.1
   port: 3306
   user: didilili
   password: dili123
   database: meta
 
 db_dw:
-  host: localhost
+  host: 127.0.0.1
   port: 3306
   user: didilili
   password: dili123
   database: dw
 
 qdrant:
-  host: localhost
+  host: 127.0.0.1
   port: 6333
   embedding_size: 1024
 
 embedding:
-  host: localhost
+  host: 127.0.0.1
   port: 8081
   model: BAAI/bge-large-zh-v1.5
 
 es:
-  host: localhost
+  host: 127.0.0.1
   port: 9200
   index_name: data_agent
 
