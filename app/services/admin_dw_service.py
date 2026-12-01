@@ -23,7 +23,9 @@ from app.entities.value_info import ValueInfo
 from app.repositories.es.value_es_repository import ValueESRepository
 from app.repositories.mysql.admin.admin_alias_repository import AdminAliasRepository
 from app.repositories.mysql.admin.admin_audit_repository import AdminAuditRepository
-from app.repositories.mysql.admin.admin_ingest_repository import AdminIngestRepository
+from app.repositories.mysql.admin.admin_ingest_repository import (
+    AdminIngestRepository,
+)
 from app.repositories.mysql.dw.dw_admin_repository import DWAdminRepository
 from app.services.winrate_predict_service import winrate_predict_service
 
@@ -55,6 +57,66 @@ class AdminAuthContext:
     username: str
     csrf_token: str
     ip: str
+
+
+def es_payload_from_match(match: dict[str, Any]) -> dict[str, set[str]]:
+    """从一场对局提取需要同步进 ES 值域的字段取值"""
+    payload: dict[str, set[str]] = {
+        COLUMN_MATCH_SEASON: {str(match["season"])},
+        COLUMN_PLAYER_NAME: {str(p["player_name"]) for p in match["players"]},
+        COLUMN_PLAYER_LORD: {str(p["lord_name"]) for p in match["players"]},
+    }
+    if match.get("banned_faction"):
+        payload[COLUMN_MATCH_BANNED] = {str(match["banned_faction"])}
+    return payload
+
+
+def schedule_es_sync(
+    background_tasks: BackgroundTasks,
+    value_es_repository: ValueESRepository,
+    values_by_column: dict[str, set[str]],
+) -> None:
+    """值域有新增内容时排一次后台幂等同步（管理端服务与采集服务共用）"""
+    if not values_by_column:
+        return
+
+    async def _sync() -> None:
+        try:
+            await value_es_repository.ensure_index()
+            value_infos = [
+                ValueInfo(id=f"{column_id}.{value}", value=value, column_id=column_id)
+                for column_id, values in values_by_column.items()
+                for value in values
+                if value
+            ]
+            if value_infos:
+                await value_es_repository.index(value_infos)
+        except Exception:
+            logger.exception("ES 值域增量同步失败")
+
+    background_tasks.add_task(_sync)
+
+
+async def validate_match_refs(
+    repository: DWAdminRepository,
+    season: str,
+    banned_faction: str | None,
+    seats: list[dict[str, Any]],
+    *,
+    suffix: str = "不存在，请先在维表中创建",
+) -> None:
+    """校验一场对局引用的赛季、禁用阵营与全部棋手是否在维表中存在"""
+    if not season or not await repository.season_exists(season):
+        raise HTTPException(409, f"赛季 {season or '（空）'} {suffix}")
+    if banned_faction and not await repository.faction_exists(banned_faction):
+        raise HTTPException(409, f"禁用阵营 {banned_faction} {suffix}")
+    # 按唯一棋手名校验，减少重复查询
+    unique_lords = sorted({str(seat["lord_name"]) for seat in seats})
+    missing_lords = [
+        lord for lord in unique_lords if not await repository.lord_exists(lord)
+    ]
+    if missing_lords:
+        raise HTTPException(409, f"棋手 {'、'.join(missing_lords)} {suffix}")
 
 
 class AdminDWService:
@@ -104,44 +166,38 @@ class AdminDWService:
         except Exception:
             logger.exception(f"审计日志写入失败：{action} {target_id}")
 
-    async def sync_es_values_incremental(
-        self, values_by_column: dict[str, set[str]]
-    ) -> None:
-        """把新增字段取值幂等写入 ES 值域索引（BackgroundTasks 中执行）"""
-        try:
-            await self.value_es_repository.ensure_index()
-            value_infos = [
-                ValueInfo(id=f"{column_id}.{value}", value=value, column_id=column_id)
-                for column_id, values in values_by_column.items()
-                for value in values
-                if value
-            ]
-            if value_infos:
-                await self.value_es_repository.index(value_infos)
-        except Exception:
-            # 同步失败不影响管理操作本身，值域可在下次全量构建或刷新缓存时补齐
-            logger.exception("ES 值域增量同步失败")
-
     def _schedule_es_sync(
         self,
         background_tasks: BackgroundTasks,
         values_by_column: dict[str, set[str]],
     ) -> None:
         """值域有新增内容时排一次后台幂等同步"""
-        if values_by_column:
-            background_tasks.add_task(self.sync_es_values_incremental, values_by_column)
+        schedule_es_sync(background_tasks, self.value_es_repository, values_by_column)
 
     @staticmethod
     def _es_payload_from_match(match: dict[str, Any]) -> dict[str, set[str]]:
         """从一场对局提取需要同步进 ES 值域的字段取值"""
-        payload: dict[str, set[str]] = {
-            COLUMN_MATCH_SEASON: {match["season"]},
-            COLUMN_PLAYER_NAME: {p["player_name"] for p in match["players"]},
-            COLUMN_PLAYER_LORD: {p["lord_name"] for p in match["players"]},
-        }
-        if match.get("banned_faction"):
-            payload[COLUMN_MATCH_BANNED] = {match["banned_faction"]}
-        return payload
+        return es_payload_from_match(match)
+
+    async def _recheck_pending_staging(self) -> None:
+        """维表补录后复核待审队列中的未收录警告，尽力而为不阻断维表保存"""
+        if self.ingest_repository is None:
+            return
+        try:
+            async with self.repository.session.begin():
+                season_windows = await self.repository.list_season_windows()
+                lords = {row["lord_name"] for row in await self.repository.list_lords()}
+                factions = {
+                    row["faction_name"] for row in await self.repository.list_factions()
+                }
+            async with self.ingest_repository.session.begin():
+                await self.ingest_repository.recheck_pending_warnings(
+                    season_windows=season_windows,
+                    lords=lords,
+                    factions=factions,
+                )
+        except Exception:
+            logger.exception("维表变更后复核待审警告失败")
 
     # ==================== 赛季维表 ====================
 
@@ -169,7 +225,8 @@ class AdminDWService:
             after=after,
             auth=auth,
         )
-        # 新赛季编码要能被 AI 问数立即检索到
+        # 新赛季编码要能被 AI 问数立即检索到，并复核待审队列中的无归属赛季告警
+        await self._recheck_pending_staging()
         self._schedule_es_sync(
             background_tasks, {COLUMN_SEASON_CODE: {code}, COLUMN_MATCH_SEASON: {code}}
         )
@@ -194,6 +251,7 @@ class AdminDWService:
             after=after,
             auth=auth,
         )
+        await self._recheck_pending_staging()
         return after
 
     async def set_current_season(self, code: str, auth: AdminAuthContext) -> dict:
@@ -270,7 +328,8 @@ class AdminDWService:
             after=after,
             auth=auth,
         )
-        # 新棋手要能被 AI 问数立即检索到（维表目录 + 明细列两个入口）
+        # 新棋手要能被 AI 问数立即检索到，并自动消除待审队列中的未收录棋手告警
+        await self._recheck_pending_staging()
         self._schedule_es_sync(
             background_tasks, {COLUMN_LORD_NAME: {name}, COLUMN_PLAYER_LORD: {name}}
         )
@@ -343,6 +402,7 @@ class AdminDWService:
             after=after,
             auth=auth,
         )
+        await self._recheck_pending_staging()
         self._schedule_es_sync(background_tasks, {COLUMN_FACTION_NAME: {name}})
         return after
 
@@ -442,26 +502,12 @@ class AdminDWService:
             for item in payload["seats"]
         ]
 
-        if not await self.repository.season_exists(header["season"]):
-            raise HTTPException(
-                409, f"赛季 {header['season']} 不存在，请先在维表中创建"
-            )
-        if header["banned_faction"] and not await self.repository.faction_exists(
-            header["banned_faction"]
-        ):
-            raise HTTPException(
-                409, f"禁用阵营 {header['banned_faction']} 不存在，请先在维表中创建"
-            )
-        missing_lords = [
-            seat["lord_name"]
-            for seat in seats
-            if not await self.repository.lord_exists(seat["lord_name"])
-        ]
-        if missing_lords:
-            raise HTTPException(
-                409,
-                f"棋手 {'、'.join(sorted(set(missing_lords)))} 不存在，请先在维表中创建",
-            )
+        await validate_match_refs(
+            self.repository,
+            header["season"],
+            header["banned_faction"],
+            seats,
+        )
         return header, seats
 
     async def create_match(
@@ -700,20 +746,14 @@ class AdminDWService:
 
     # ==================== 历史选手战绩合并（二期） ====================
 
-    async def merge_players_preview(
-        self, from_name: str, to_name: str
-    ) -> dict:
+    async def merge_players_preview(self, from_name: str, to_name: str) -> dict:
         """合并预检（Dry-Run）：受影响场次与同场冲突检测，不落任何修改"""
         if from_name == to_name:
             raise HTTPException(422, "原昵称与目标标准名不能相同")
         if not await self.repository.player_name_exists(from_name):
-            raise HTTPException(
-                404, f"原昵称「{from_name}」在库内没有任何出场记录"
-            )
+            raise HTTPException(404, f"原昵称「{from_name}」在库内没有任何出场记录")
         if not await self.repository.player_name_exists(to_name):
-            raise HTTPException(
-                404, f"目标标准名「{to_name}」在库内没有任何出场记录"
-            )
+            raise HTTPException(404, f"目标标准名「{to_name}」在库内没有任何出场记录")
 
         affected, conflicts = await self.repository.merge_preview(from_name, to_name)
         return {
@@ -753,8 +793,7 @@ class AdminDWService:
             target_type="player",
             target_id=to_name,
             summary=(
-                f"合并历史选手昵称 {from_name} → {to_name}，"
-                f"共 {len(snapshot)} 个座位"
+                f"合并历史选手昵称 {from_name} → {to_name}，共 {len(snapshot)} 个座位"
             ),
             before={"from_name": from_name, "to_name": to_name, "rows": snapshot},
             after={"from_name": from_name, "to_name": to_name, "count": len(snapshot)},
@@ -772,7 +811,7 @@ class AdminDWService:
 
     # 支持一键还原的动作类型：未列出的动作还原入口直接拒绝
     RESTORABLE_ACTIONS = frozenset(
-        {"match.delete", "match.update", "player.merge"}
+        {"match.delete", "match.update", "match.restore", "player.merge"}
     )
 
     async def restore_audit_log(
@@ -804,24 +843,33 @@ class AdminDWService:
                 409, f"审计流水 #{log_id} 的变更前快照已损坏，无法还原"
             ) from exc
 
+        es_payload: dict[str, set[str]] = {}
         if action == "match.delete":
             result = await self._restore_deleted_match(before)
             summary = f"还原误删对局 {before.get('match_id')}"
-        elif action == "match.update":
-            result = await self._restore_updated_match(before, auth)
+            es_payload = es_payload_from_match(result)
+        elif action in ("match.update", "match.restore"):
+            result, restored_match = await self._restore_updated_match(before, auth)
             summary = f"将对局 {before.get('match_id')} 回滚至变更前状态"
+            es_payload = es_payload_from_match(restored_match)
         else:
             restored, skipped = await self._restore_merged_player(before)
             result = {"restored_rows": restored, "skipped_changed_rows": skipped}
             summary = (
                 f"拆开误合并昵称 {before.get('from_name')} ← {before.get('to_name')}，"
                 f"还原 {restored} 个座位"
-                + (f"（{skipped} 个座位已被后续修改，跳过）" if skipped else "")
+                + (f"（{skipped} 个座位已被后续修改或冲突，跳过）" if skipped else "")
             )
+            es_payload = {
+                COLUMN_PLAYER_NAME: {
+                    str(before.get("from_name", "")),
+                    str(before.get("to_name", "")),
+                }
+            }
 
         await self._write_audit(
-            # 还原动作统一记 audit.restore；match.update 覆盖前状态另有
-            # match.restore 流水使其可再还原，这里不重复记录
+            # 还原动作统一记 audit.restore；match.update/match.restore 覆盖前状态
+            # 另有 match.restore 流水使其可再次还原，这里不重复记录
             action="audit.restore",
             target_type=str(log["target_type"]),
             target_id=str(log["target_id"]),
@@ -831,18 +879,38 @@ class AdminDWService:
             auth=auth,
         )
         winrate_predict_service.invalidate_cache()
-        self._schedule_es_sync(
-            background_tasks, {COLUMN_PLAYER_NAME: {str(before.get("to_name", ""))}}
-            if action == "player.merge"
-            else {}
-        )
+        self._schedule_es_sync(background_tasks, es_payload)
         return {"restored": True, "action": f"{action}.restore", "detail": result}
+
+    @staticmethod
+    def _extract_snapshot_match(
+        match_id: str, before: dict[str, Any]
+    ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        """把对局审计快照还原为可校验和入库的 (头信息, 席位) 结构"""
+        header = {
+            "match_id": match_id,
+            "season": str(before.get("season", "")),
+            "match_date": before["match_date"],
+            "slot_hour": int(before["slot_hour"]),
+            "banned_faction": before.get("banned_faction"),
+        }
+        seats = [
+            {
+                "seat": int(seat["seat"]),
+                "player_name": str(seat["player_name"]),
+                "lord_name": str(seat["lord_name"]),
+                "final_place": int(seat["final_place"]),
+            }
+            for seat in before.get("players", [])
+        ]
+        return header, seats
 
     async def _restore_deleted_match(self, before: dict[str, Any]) -> dict:
         """按快照插回误删的对局头信息与 6 条席位明细"""
         match_id = str(before.get("match_id", ""))
         if not match_id:
             raise HTTPException(409, "快照缺少对局编号，无法还原")
+        header, seats = self._extract_snapshot_match(match_id, before)
         async with self.repository.session.begin():
             if await self.repository.match_exists(match_id):
                 raise HTTPException(
@@ -850,88 +918,38 @@ class AdminDWService:
                     f"对局 {match_id} 当前已存在（可能重新录入过），"
                     "为避免重复数据已阻止还原",
                 )
-            # 引用完整性：快照里的赛季 / 阵营 / 棋手必须仍然有效
-            season = str(before.get("season", ""))
-            if not await self.repository.season_exists(season):
-                raise HTTPException(
-                    409, f"快照中的赛季 {season} 已不存在，无法还原，请先补建赛季"
-                )
-            banned = before.get("banned_faction")
-            if banned and not await self.repository.faction_exists(str(banned)):
-                raise HTTPException(
-                    409,
-                    f"快照中的禁用阵营 {banned} 已不存在，无法还原，请先补建阵营",
-                )
-            missing_lords = [
-                seat["lord_name"]
-                for seat in before.get("players", [])
-                if not await self.repository.lord_exists(seat["lord_name"])
-            ]
-            if missing_lords:
-                raise HTTPException(
-                    409,
-                    f"快照中的棋手 {'、'.join(sorted(set(missing_lords)))} "
-                    "已不存在，无法还原，请先补建棋手",
-                )
-
-            header = {
-                "match_id": match_id,
-                "season": season,
-                "match_date": before["match_date"],
-                "slot_hour": int(before["slot_hour"]),
-                "banned_faction": before.get("banned_faction"),
-            }
-            seats = [
-                {
-                    "seat": int(seat["seat"]),
-                    "player_name": str(seat["player_name"]),
-                    "lord_name": str(seat["lord_name"]),
-                    "final_place": int(seat["final_place"]),
-                }
-                for seat in before.get("players", [])
-            ]
+            await validate_match_refs(
+                self.repository,
+                header["season"],
+                header["banned_faction"],
+                seats,
+                suffix="已不存在，无法还原，请先补建维表",
+            )
             await self.repository.insert_match(header, seats)
             restored = await self.repository.get_match(match_id)
         return restored  # type: ignore[return-value]
 
     async def _restore_updated_match(
         self, before: dict[str, Any], auth: AdminAuthContext
-    ) -> dict:
+    ) -> tuple[dict, dict]:
         """用快照覆盖恢复误改对局，覆盖前把当前状态记录到还原审计里"""
         match_id = str(before.get("match_id", ""))
+        if not match_id:
+            raise HTTPException(409, "快照缺少对局编号，无法还原")
+        header, seats = self._extract_snapshot_match(match_id, before)
         async with self.repository.session.begin():
             current = await self.repository.get_match_for_update(match_id)
             if current is None:
                 raise HTTPException(
                     409, f"对局 {match_id} 当前不存在，请改用「还原误删对局」"
                 )
-            # 引用有效性与 insert 相同口径
-            season = str(before.get("season", ""))
-            if not await self.repository.season_exists(season):
-                raise HTTPException(
-                    409, f"快照中的赛季 {season} 已不存在，无法还原"
-                )
-            banned = before.get("banned_faction")
-            if banned and not await self.repository.faction_exists(str(banned)):
-                raise HTTPException(
-                    409, f"快照中的禁用阵营 {banned} 已不存在，无法还原"
-                )
-            header = {
-                "match_id": match_id,
-                "season": season,
-                "match_date": before["match_date"],
-                "slot_hour": int(before["slot_hour"]),
-                "banned_faction": banned,
-            }
-            seats = [
-                {
-                    "seat": int(seat["seat"]),
-                    "player_name": str(seat["player_name"]),
-                    "lord_name": str(seat["lord_name"]),
-                    "final_place": int(seat["final_place"]),
-                }
-                for seat in before.get("players", [])
-            ]
+            await validate_match_refs(
+                self.repository,
+                header["season"],
+                header["banned_faction"],
+                seats,
+                suffix="已不存在，无法还原，请先补建维表",
+            )
             await self.repository.update_match_row(match_id, header)
             await self.repository.delete_match_seats(match_id)
             await self.repository.insert_match_seats(match_id, seats)
@@ -947,20 +965,16 @@ class AdminDWService:
             after=restored,
             auth=auth,
         )
-        return {"match_id": match_id, "overwritten_state": current}
+        return {"match_id": match_id, "overwritten_state": current}, restored  # type: ignore[return-value]
 
-    async def _restore_merged_player(
-        self, before: dict[str, Any]
-    ) -> tuple[int, int]:
-        """按 (match_id, seat, old_name) 精准还原误合并，绝不误伤目标选手原生场次"""
+    async def _restore_merged_player(self, before: dict[str, Any]) -> tuple[int, int]:
+        """按 (match_id, seat, old_name) 精准还原误合并，仅改现名仍为 to_name 的座位"""
         rows = before.get("rows") or []
         if not rows:
             raise HTTPException(409, "合并快照缺少行级明细，无法还原")
-        from_name = str(before.get("from_name", ""))
-        if not from_name:
-            raise HTTPException(409, "合并快照缺少原昵称，无法还原")
+        to_name = str(before.get("to_name", ""))
+        if not to_name:
+            raise HTTPException(409, "合并快照缺少目标标准名，无法还原")
         async with self.repository.session.begin():
-            restored, skipped = await self.repository.restore_player_rows(
-                from_name, rows
-            )
+            restored, skipped = await self.repository.restore_player_rows(to_name, rows)
         return restored, skipped

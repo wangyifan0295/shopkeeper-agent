@@ -512,7 +512,9 @@ class AliasUpsertRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    alias_name: str = Field(min_length=1, max_length=50, description="曾用名 / 小号昵称")
+    alias_name: str = Field(
+        min_length=1, max_length=50, description="曾用名 / 小号昵称"
+    )
     canonical_name: str = Field(
         min_length=1, max_length=50, description="归一后的标准选手名"
     )
@@ -525,9 +527,7 @@ async def list_player_aliases_handler(
     keyword: Annotated[str, Query(description="曾用名 / 标准名关键词")] = "",
 ):
     """全局曾用名映射字典（采集审核第二层消歧依据）"""
-    return {
-        "aliases": await service.list_player_aliases(keyword=keyword.strip())
-    }
+    return {"aliases": await service.list_player_aliases(keyword=keyword.strip())}
 
 
 @admin_router.post("/player-aliases")
@@ -575,12 +575,8 @@ class MergeRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    from_name: str = Field(
-        min_length=1, max_length=50, description="待合并的原昵称"
-    )
-    to_name: str = Field(
-        min_length=1, max_length=50, description="归属的目标标准名"
-    )
+    from_name: str = Field(min_length=1, max_length=50, description="待合并的原昵称")
+    to_name: str = Field(min_length=1, max_length=50, description="归属的目标标准名")
 
 
 @admin_router.post("/players/merge-preview")
@@ -665,9 +661,7 @@ class SeatAssignRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     seat: int = Field(ge=1, le=6, description="座位号 1-6")
-    player_name: str = Field(
-        min_length=1, max_length=50, description="真实选手昵称"
-    )
+    player_name: str = Field(min_length=1, max_length=50, description="真实选手昵称")
     scope: Literal["match", "global"] = Field(
         description="match=仅本场借号指认 / global=写入全局曾用名映射"
     )
@@ -749,9 +743,7 @@ async def ingest_ignore_handler(
 
 @admin_router.get("/knowledge/status")
 async def knowledge_status_handler(
-    service: Annotated[
-        AdminKnowledgeService, Depends(get_admin_knowledge_service)
-    ],
+    service: Annotated[AdminKnowledgeService, Depends(get_admin_knowledge_service)],
 ):
     """Meta MySQL / Qdrant / ES 三库索引规模与健康状态概览"""
     return await service.get_status()
@@ -760,9 +752,24 @@ async def knowledge_status_handler(
 @admin_router.post("/knowledge/rebuild")
 async def knowledge_rebuild_handler(
     auth: AdminAuthDep,
-    service: Annotated[
-        AdminKnowledgeService, Depends(get_admin_knowledge_service)
+    service: Annotated[AdminKnowledgeService, Depends(get_admin_knowledge_service)],
+    audit_repository: Annotated[
+        AdminAuditRepository, Depends(get_admin_audit_repository)
     ],
 ):
     """异步触发元数据知识库全量重建（互斥锁 + 冷却窗口保护）"""
-    return await service.trigger_rebuild(auth)
+    result = await service.trigger_rebuild(auth)
+    try:
+        await audit_repository.write_log_now(
+            request_id=str(request_id_ctx_var.get()),
+            actor=auth.username,
+            action="knowledge.rebuild",
+            target_type="knowledge",
+            target_id="all",
+            summary="触发 AI 问数知识库全量重建（Meta / Qdrant / ES）",
+            after=result.get("state"),
+            ip_address=auth.ip,
+        )
+    except Exception:
+        logger.exception("知识库重建审计日志写入失败")
+    return result

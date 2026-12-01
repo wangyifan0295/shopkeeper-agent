@@ -22,16 +22,22 @@ from fastapi import BackgroundTasks, HTTPException
 
 from app.core.context import request_id_ctx_var
 from app.core.log import logger
-from app.entities.value_info import ValueInfo
 from app.repositories.es.value_es_repository import ValueESRepository
 from app.repositories.mysql.admin.admin_alias_repository import AdminAliasRepository
 from app.repositories.mysql.admin.admin_audit_repository import AdminAuditRepository
-from app.repositories.mysql.admin.admin_ingest_repository import AdminIngestRepository
+from app.repositories.mysql.admin.admin_ingest_repository import (
+    NAME_RESOLUTION_WARNINGS,
+    AdminIngestRepository,
+    resolve_season_for_match,
+    sync_duplicate_warnings,
+)
 from app.repositories.mysql.dw.dw_admin_repository import DWAdminRepository
 from app.services.admin_dw_service import (
     COLUMN_PLAYER_LORD,
     COLUMN_PLAYER_NAME,
     AdminAuthContext,
+    schedule_es_sync,
+    validate_match_refs,
 )
 from app.services.foxminer_client import (
     FoxminerClient,
@@ -41,11 +47,11 @@ from app.services.foxminer_client import (
 )
 from app.services.winrate_predict_service import winrate_predict_service
 
-# 外部字段安全上限：与 dw 表列宽一致，超长字符串拒绝入暂存
+# 外部字段安全上限：与 dw.fact_match / fact_match_player 列宽严格一致
 MAX_NAME_LENGTH = 50
 MAX_LORD_LENGTH = 20
 MAX_FACTION_LENGTH = 20
-MAX_MATCH_ID_LENGTH = 32
+MAX_MATCH_ID_LENGTH = 20
 
 
 @dataclass
@@ -100,8 +106,14 @@ class AdminIngestService:
     # ==================== 审计与同步 ====================
 
     async def _write_audit(
-        self, *, action: str, target_id: str, summary: str, auth: AdminAuthContext,
-        before: dict | None = None, after: dict | None = None,
+        self,
+        *,
+        action: str,
+        target_id: str,
+        summary: str,
+        auth: AdminAuthContext,
+        before: dict | None = None,
+        after: dict | None = None,
     ) -> None:
         try:
             await self.audit_repository.write_log_now(
@@ -121,24 +133,7 @@ class AdminIngestService:
     def _schedule_es_sync(
         self, background_tasks: BackgroundTasks, values_by_column: dict[str, set[str]]
     ) -> None:
-        if not values_by_column:
-            return
-
-        async def _sync() -> None:
-            try:
-                await self.value_es_repository.ensure_index()
-                infos = [
-                    ValueInfo(id=f"{col}.{val}", value=val, column_id=col)
-                    for col, values in values_by_column.items()
-                    for val in values
-                    if val
-                ]
-                if infos:
-                    await self.value_es_repository.index(infos)
-            except Exception:
-                logger.exception("采集入库 ES 值域增量同步失败")
-
-        background_tasks.add_task(_sync)
+        schedule_es_sync(background_tasks, self.value_es_repository, values_by_column)
 
     # ==================== 一键检查更新（拉取） ====================
 
@@ -180,12 +175,30 @@ class AdminIngestService:
             stats_no_new = await self.ingest_repository.staging_stats()
 
         if not new_keys:
+            # 即便外部没有新场次，也顺带复核一下已有待审场次中已补录维表/赛季的警告
+            async with self.repository.session.begin():
+                season_windows = await self.repository.list_season_windows()
+                lords = {row["lord_name"] for row in await self.repository.list_lords()}
+                factions = {
+                    row["faction_name"] for row in await self.repository.list_factions()
+                }
+            async with self.ingest_repository.session.begin():
+                rechecked = await self.ingest_repository.recheck_pending_warnings(
+                    season_windows=season_windows,
+                    lords=lords,
+                    factions=factions,
+                )
+                stats_no_new = await self.ingest_repository.staging_stats()
             return {
                 "fetched": 0,
                 "skipped_existing": stats.skipped_existing,
                 "staged_warnings": 0,
                 "pending_total": stats_no_new["pending"],
-                "message": "没有发现新对局，站点数据与库内一致",
+                "message": (
+                    f"没有发现新对局，已自动复核消除 {rechecked} 场维表警告"
+                    if rechecked
+                    else "没有发现新对局，站点数据与库内一致"
+                ),
             }
 
         # ---- 2) 消歧依据：identity 目录 + 全局曾用名映射 ----
@@ -198,13 +211,9 @@ class AdminIngestService:
         async with self.repository.session.begin():
             known_player_names = await self.repository.list_known_player_names()
             season_windows = await self.repository.list_season_windows()
-            lords = {
-                row["lord_name"]
-                for row in await self.repository.list_lords()
-            }
+            lords = {row["lord_name"] for row in await self.repository.list_lords()}
             factions = {
-                row["faction_name"]
-                for row in await self.repository.list_factions()
+                row["faction_name"] for row in await self.repository.list_factions()
             }
 
         # ---- 3) 差集场次里出现的名字集合，用于精准的同名档案对账 ----
@@ -245,6 +254,12 @@ class AdminIngestService:
             if staging["has_warning"]:
                 stats.warnings += 1
 
+        async with self.ingest_repository.session.begin():
+            await self.ingest_repository.recheck_pending_warnings(
+                season_windows=season_windows,
+                lords=lords,
+                factions=factions,
+            )
         await self._write_audit(
             action="ingest.fetch",
             target_id="",
@@ -325,13 +340,18 @@ class AdminIngestService:
             else:
                 warnings.append("unmapped_name")
 
+            # 进入第二层映射 / 人工指认前的初始基准名，供后续二次指认写全局映射用
+            origin_name = final_name
+
             # 第二层：全局曾用名映射（identity 层之后仍命中的小号）
             if final_name in alias_map and alias_map[final_name] != final_name:
                 final_name = alias_map[final_name]
                 source = "alias"
 
-            # 警告：库外首次出现的新昵称 / 未收录棋手
-            if final_name not in known_player_names:
+            # 警告：库外首次出现的新昵称 / 未收录棋手（命中全局映射时标准名已确认）
+            if source == "alias":
+                warnings = [w for w in warnings if w not in NAME_RESOLUTION_WARNINGS]
+            elif final_name not in known_player_names:
                 warnings.append("new_player")
             if lord not in lords:
                 warnings.append("unknown_lord")
@@ -339,6 +359,7 @@ class AdminIngestService:
             seats.append(
                 {
                     "seat": seat_no,
+                    "origin_name": origin_name,
                     "player_name": final_name,
                     "lord_name": lord,
                     "final_place": seat_no,
@@ -346,30 +367,23 @@ class AdminIngestService:
                     "warnings": warnings,
                 }
             )
-            raw_seats.append(
-                {"seat": seat_no, "raw_name": raw_name, "lord_name": lord}
-            )
+            raw_seats.append({"seat": seat_no, "raw_name": raw_name, "lord_name": lord})
 
         if len(seats) != 6 or sorted(s["seat"] for s in seats) != [1, 2, 3, 4, 5, 6]:
             raise FoxminerClientError(f"对局 {match_id} 席位结构异常")
-        # 同场 6 人重名检查（借号同局可能撞名，标记提醒人工核对）
-        names = [s["player_name"] for s in seats]
-        for seat in seats:
-            if names.count(seat["player_name"]) > 1:
-                if "duplicated_in_match" not in seat["warnings"]:
-                    seat["warnings"].append("duplicated_in_match")
 
         # 禁用阵营必须已收录，未收录的新阵营按计划高亮提示补录
         if banned and banned not in factions:
             seats[0]["warnings"].append("unknown_faction")
 
-        # 赛季归属：按 dim_season 时间区间预填（[start, end) 半开区间）
-        season = self._resolve_season(season_windows, match_date)
+        # 赛季归属：按 dim_season 精确时间区间预填（[start, end) 半开区间）
+        season = resolve_season_for_match(season_windows, match_date, slot_hour)
         if season is None:
             season = ""
             seats[0]["warnings"].append("no_season_window")
 
-        has_warning = int(any(seat["warnings"] for seat in seats))
+        # 统一重算同场重名（duplicated_in_match）与整场警告标记
+        has_warning = sync_duplicate_warnings(seats)
         return {
             "match_id": match_id,
             "season": season,
@@ -380,18 +394,6 @@ class AdminIngestService:
             "seats": seats,
             "has_warning": has_warning,
         }
-
-    @staticmethod
-    def _resolve_season(
-        season_windows: list[dict], match_date: str
-    ) -> str | None:
-        """按日期找到归属赛季：[start_time, end_time) 区间内，无 end 表示未封顶"""
-        for window in season_windows:
-            start = str(window["start_time"])
-            end = window.get("end_time")
-            if match_date >= start and (not end or match_date < str(end)):
-                return str(window["season_code"])
-        return None
 
     # ==================== 暂存查询 / 座位指认 ====================
 
@@ -447,24 +449,32 @@ class AdminIngestService:
             target = next((s for s in seats if s["seat"] == seat_no), None)
             if target is None:
                 raise HTTPException(404, f"座位 {seat_no} 不存在")
-            previous_name = target["player_name"]
+            previous_name = str(target["player_name"])
+            # 基准曾用名锁定为首次人工改动前的名字，防止二次指认污染真实老选手映射
+            origin_name = str(
+                target.get("origin_name")
+                or target.get("assigned_from")
+                or previous_name
+            ).strip()
+            if scope == "global" and origin_name == player_name:
+                raise HTTPException(
+                    422,
+                    f"原始昵称「{origin_name}」与目标标准名相同，"
+                    "改回原名请使用「仅本场」指认",
+                )
+
+            target.setdefault("origin_name", origin_name)
+            target.setdefault("assigned_from", previous_name)
             target["player_name"] = player_name
             target["source"] = "manual"
-            # 人工指认消除了库外警告，但保留曾用名痕迹便于追溯
-            target["warnings"] = [w for w in target["warnings"] if w != "new_player"]
-            target["assigned_from"] = previous_name
+            # 人工已核实选手身份，清除全部名字解析类警告（含同名冲突 / 无档案 / 库外新选手）
+            target["warnings"] = [
+                w
+                for w in target.get("warnings", [])
+                if w not in NAME_RESOLUTION_WARNINGS
+            ]
 
-            # 指认后重算同场重名警告
-            names = [s["player_name"] for s in seats]
-            for seat in seats:
-                duplicated = names.count(seat["player_name"]) > 1
-                if duplicated and "duplicated_in_match" not in seat["warnings"]:
-                    seat["warnings"].append("duplicated_in_match")
-                if not duplicated:
-                    seat["warnings"] = [
-                        w for w in seat["warnings"] if w != "duplicated_in_match"
-                    ]
-            has_warning = int(any(seat["warnings"] for seat in seats))
+            has_warning = sync_duplicate_warnings(seats)
             await self.ingest_repository.update_staging_seats(
                 match_id, seats, has_warning
             )
@@ -473,11 +483,11 @@ class AdminIngestService:
         if scope == "global":
             async with self.alias_repository.session.begin():
                 await self.alias_repository.upsert_alias(
-                    previous_name, player_name, note or "采集审核全局指认"
+                    origin_name, player_name, note or "采集审核全局指认"
                 )
             async with self.ingest_repository.session.begin():
                 refreshed = await self.ingest_repository.refresh_pending_with_alias_map(
-                    {previous_name: player_name}
+                    {origin_name: player_name}
                 )
 
         await self._write_audit(
@@ -485,9 +495,18 @@ class AdminIngestService:
             target_id=f"{match_id}#{seat_no}",
             summary=(
                 f"指认 {match_id} {seat_no} 号位：{previous_name} → {player_name}"
-                + ("（写入全局曾用名映射）" if scope == "global" else "（仅本场借号）")
+                + (
+                    f"（将 {origin_name} → {player_name} 写入全局曾用名映射）"
+                    if scope == "global"
+                    else "（仅本场借号）"
+                )
             ),
-            before={"match_id": match_id, "seat": seat_no, "name": previous_name},
+            before={
+                "match_id": match_id,
+                "seat": seat_no,
+                "name": previous_name,
+                "origin_name": origin_name,
+            },
             after={"match_id": match_id, "seat": seat_no, "name": player_name},
             auth=auth,
         )
@@ -618,52 +637,33 @@ class AdminIngestService:
                 409, f"暂存席位数据异常：{exc}，请重新拉取该场次"
             ) from exc
 
+        if len(match_id) > MAX_MATCH_ID_LENGTH:
+            raise HTTPException(
+                409,
+                f"对局编号 {match_id} 超过 {MAX_MATCH_ID_LENGTH} 字符上限，无法入库",
+            )
         if await self.repository.match_exists(match_id):
             raise HTTPException(409, f"对局编号 {match_id} 已存在于库内")
-        header, seats = await self._validate_for_dw(
-            {
-                "match_id": match_id,
-                "season": staging["season"],
-                "match_date": staging["match_date"],
-                "slot_hour": staging["slot_hour"],
-                "banned_faction": staging["banned_faction"],
-                "seats": seats,
-            }
+        season = str(staging["season"]).strip()
+        banned = staging.get("banned_faction")
+        await validate_match_refs(
+            self.repository,
+            season,
+            str(banned) if banned else None,
+            seats,
+            suffix="未收录或无效，请先在维表补录",
         )
         names = [s["player_name"] for s in seats]
         if len(set(names)) != 6:
             raise HTTPException(409, "同场 6 位选手昵称重复，请先完成借号指认再入库")
+        header = {
+            "match_id": match_id,
+            "season": season,
+            "match_date": staging["match_date"],
+            "slot_hour": int(staging["slot_hour"]),
+            "banned_faction": banned,
+        }
         return header, seats
-
-    async def _validate_for_dw(
-        self, payload: dict[str, Any]
-    ) -> tuple[dict[str, Any], list[dict]]:
-        """入库前引用完整性校验，口径与手工新增对局保持一致"""
-        season = str(payload["season"]).strip()
-        if not season or not await self.repository.season_exists(season):
-            raise HTTPException(409, f"赛季 {season or '（空）'} 无效，请先补维表")
-        banned = payload.get("banned_faction")
-        if banned and not await self.repository.faction_exists(str(banned)):
-            raise HTTPException(409, f"禁用阵营 {banned} 未收录，请先在维表补录")
-        missing = [
-            s["lord_name"]
-            for s in payload["seats"]
-            if not await self.repository.lord_exists(s["lord_name"])
-        ]
-        if missing:
-            raise HTTPException(
-                409, f"棋手 {'、'.join(sorted(set(missing)))} 未收录，请先在维表补录"
-            )
-        return (
-            {
-                "match_id": payload["match_id"],
-                "season": season,
-                "match_date": payload["match_date"],
-                "slot_hour": int(payload["slot_hour"]),
-                "banned_faction": banned,
-            },
-            payload["seats"],
-        )
 
     async def ignore_matches(
         self, match_ids: list[str], ignored: bool, auth: AdminAuthContext
@@ -678,9 +678,7 @@ class AdminIngestService:
         await self._write_audit(
             action="ingest.ignore" if ignored else "ingest.restore",
             target_id=",".join(match_ids)[:64],
-            summary=(
-                f"{'忽略' if ignored else '恢复待审'} {count} 场采集对局"
-            ),
+            summary=(f"{'忽略' if ignored else '恢复待审'} {count} 场采集对局"),
             auth=auth,
         )
         return {"updated": count}

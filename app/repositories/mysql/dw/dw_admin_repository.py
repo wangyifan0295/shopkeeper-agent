@@ -559,13 +559,14 @@ class DWAdminRepository:
         return {str(row[0]) for row in rows.fetchall()}
 
     async def list_season_windows(self) -> list[dict]:
-        """赛季时间窗口列表（升序），供采集审核按日期预填归属赛季"""
+        """赛季时间窗口列表（按开赛时间倒序，精确到秒），供采集审核按日期整点预填赛季"""
         rows = (
             (
                 await self.session.execute(
                     text(
                         "select season_code, start_time, end_time "
-                        "from dim_season order by sort_order asc, season_code asc"
+                        "from dim_season "
+                        "order by start_time desc, sort_order desc, season_code desc"
                     )
                 )
             )
@@ -575,12 +576,10 @@ class DWAdminRepository:
         return [
             {
                 "season_code": row["season_code"],
-                "start_time": row["start_time"].date().isoformat()
+                "start_time": row["start_time"].isoformat()
                 if row["start_time"]
                 else "",
-                "end_time": row["end_time"].date().isoformat()
-                if row["end_time"]
-                else None,
+                "end_time": row["end_time"].isoformat() if row["end_time"] else None,
             }
             for row in rows
         ]
@@ -597,8 +596,7 @@ class DWAdminRepository:
         return (
             await self.session.execute(
                 text(
-                    "select 1 from fact_match_player where player_name = :name "
-                    "limit 1"
+                    "select 1 from fact_match_player where player_name = :name limit 1"
                 ),
                 {"name": name},
             )
@@ -676,16 +674,34 @@ class DWAdminRepository:
         return snapshot
 
     async def restore_player_rows(
-        self, from_name: str, rows: list[dict]
+        self, expected_current_name: str, rows: list[dict]
     ) -> tuple[int, int]:
         """按 (match_id, seat) 精准还原合并前的昵称，且只还原现名仍是
-        合并目标名的行——若还原前有人改过那一席，绝不盲目覆盖。
+        合并目标名（expected_current_name）且同场不会撞名的行。
 
-        返回 (实际还原行数, 现名已变化被跳过的行数)。
+        返回 (实际还原行数, 现名已变化或同场撞名被跳过的行数)。
         """
         restored = 0
         skipped = 0
         for row in rows:
+            match_id = row["match_id"]
+            seat = int(row["seat"])
+            old_name = str(row["old_name"])
+            # 若还原后同一局其他座位已出现 old_name（例如还原前手工编辑过），跳过防撞名
+            conflict = (
+                await self.session.execute(
+                    text(
+                        "select 1 from fact_match_player "
+                        "where match_id = :match_id and player_name = :old_name "
+                        "and seat != :seat limit 1"
+                    ),
+                    {"match_id": match_id, "old_name": old_name, "seat": seat},
+                )
+            ).scalar()
+            if conflict is not None:
+                skipped += 1
+                continue
+
             result = await self.session.execute(
                 text(
                     "update fact_match_player set player_name = :name "
@@ -693,10 +709,10 @@ class DWAdminRepository:
                     "and player_name = :expected"
                 ),
                 {
-                    "name": row["old_name"],
-                    "match_id": row["match_id"],
-                    "seat": int(row["seat"]),
-                    "expected": from_name,
+                    "name": old_name,
+                    "match_id": match_id,
+                    "seat": seat,
+                    "expected": expected_current_name,
                 },
             )
             if int(result.rowcount or 0) > 0:
