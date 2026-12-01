@@ -25,9 +25,9 @@ import numpy as np
 from app.agent.llm import llm
 from app.repositories.mysql.dw.dw_predict_repository import DWPredictRepository
 
-# 底层 16 维有序特征索引说明（供双头按各自关注维度掩码取用）
+# 底层 17 维有序特征索引说明（供双头按各自关注维度掩码取用）
 RAW_FEATURE_NAMES: list[str] = [
-    "player_rating",  # 0: 棋手校准 OpenSkill 天梯实力
+    "player_rating",  # 0: 棋手校准 OpenSkill 天梯实力（低场次向保守先验收缩）
     "player_win_rate",  # 1: 选手平滑吃鸡率
     "player_top3_rate",  # 2: 选手平滑前三率
     "recent_form",  # 3: 选手近 8 场手感
@@ -43,10 +43,11 @@ RAW_FEATURE_NAMES: list[str] = [
     "lord_ban_pick",  # 13: 禁阵营条件选角偏好
     "mirror_count",  # 14: 同局撞棋手竞争
     "mirror_ban_hot",  # 15: 热门 BP 棋手撞车附加内卷惩罚
+    "player_experience",  # 16: 选手大赛经验成熟度（防 0~2 场新人实力被高估）
 ]
 
-# 吃鸡头（聚焦夺冠爆发力、选角热度、去撞车 BP 加成与撞车内卷）
-WIN_COLS: list[int] = [0, 1, 2, 4, 9, 11, 12, 13, 14, 15]
+# 吃鸡头（聚焦夺冠爆发力、选角热度、去撞车 BP 加成、经验成熟度与撞车内卷）
+WIN_COLS: list[int] = [0, 1, 2, 4, 9, 11, 12, 13, 14, 15, 16]
 WIN_LABELS: list[tuple[str, str]] = [
     ("player_rating", "选手天梯实力"),
     ("player_win_rate", "选手吃鸡底蕴"),
@@ -58,12 +59,13 @@ WIN_LABELS: list[tuple[str, str]] = [
     ("lord_ban_pick", "禁阵营选角偏好"),
     ("mirror_count", "同局撞棋手竞争"),
     ("mirror_ban_hot", "热门 BP 撞车额外内卷"),
+    ("player_experience", "选手大赛经验"),
 ]
-WIN_SIGNS = np.array([1, 1, 1, 1, 1, 1, 1, 1, -1, -1], dtype=np.float64)
+WIN_SIGNS = np.array([1, 1, 1, 1, 1, 1, 1, 1, -1, -1, 1], dtype=np.float64)
 WIN_STAGE_WEIGHTS = (1.5, 1.0, 0.9, 0.6, 0.4)
 
 # 排位头（聚焦前三率、防老六、近期手感、近 3 天版本均值与去撞车 BP 适配）
-RANK_COLS: list[int] = [0, 2, 3, 5, 6, 7, 8, 12, 13, 14, 15]
+RANK_COLS: list[int] = [0, 2, 3, 5, 6, 7, 8, 12, 13, 14, 15, 16]
 RANK_LABELS: list[tuple[str, str]] = [
     ("player_rating", "选手天梯实力"),
     ("player_top3_rate", "选手上分稳定性"),
@@ -76,13 +78,14 @@ RANK_LABELS: list[tuple[str, str]] = [
     ("lord_ban_pick", "禁阵营选角偏好"),
     ("mirror_count", "同局撞棋手竞争"),
     ("mirror_ban_hot", "热门 BP 撞车额外内卷"),
+    ("player_experience", "选手大赛经验"),
 ]
-RANK_SIGNS = np.array([1, 1, 1, 1, 1, 1, 1, 1, 1, -1, -1], dtype=np.float64)
+RANK_SIGNS = np.array([1, 1, 1, 1, 1, 1, 1, 1, 1, -1, -1, 1], dtype=np.float64)
 RANK_STAGE_WEIGHTS = (0.8, 1.2, 1.2, 1.0, 0.8)
 
 # 前端每行展示的 6 个直观汇总归因维度（把双头底层因子按语义合并展示）
 DISPLAY_GROUPS: list[tuple[str, str, list[int]]] = [
-    ("player_rating", "选手天梯实力", [0]),
+    ("player_rating", "选手实力与经验", [0, 16]),
     ("player_form", "选手胜率与手感", [1, 2, 3]),
     ("lord_offense", "棋手版本爆发力", [4, 9]),
     ("lord_stability", "棋手保分与走势", [5, 6, 7, 8, 10]),
@@ -90,11 +93,17 @@ DISPLAY_GROUPS: list[tuple[str, str, list[int]]] = [
     ("mirror_count", "同局撞棋手竞争", [14, 15]),
 ]
 
-# Weng-Lin Plackett-Luce 超参
+# Weng-Lin Plackett-Luce 超参与新人保守先验（源自大赛首秀统计校准，避免 0~2 场新人高估）
 DEFAULT_MU = 25.0
 DEFAULT_SIGMA = 25.0 / 3.0
 DEFAULT_BETA = DEFAULT_SIGMA / 2.0
 DEFAULT_TAU = DEFAULT_SIGMA / 80.0
+ROOKIE_MU_OFFSET = -2.2
+ROOKIE_WIN_PRIOR = 0.135
+ROOKIE_TOP3_PRIOR = 0.435
+ROOKIE_SCORE_PRIOR = -0.08
+VETERAN_SIGMA_REF = 6.0
+SIGMA_UNCERTAINTY_K = 0.35
 
 # 衰减系数（全部同步维护，避免参考基准与残差错位）
 PLAYER_DECAY = 0.993
@@ -238,16 +247,25 @@ class _RollingState:
             lord = item["lord"]
 
             p_st = self.players.get(player)
+            prior_mu = DEFAULT_MU + ROOKIE_MU_OFFSET
             if p_st and p_st.matches > 0:
                 pn = p_st.decayed_n
-                shrink = pn / (pn + 3.0)
+                shrink = pn / (pn + 4.0)
+                mu_eff = p_st.mu * shrink + prior_mu * (1.0 - shrink)
                 f_rating = (
-                    (p_st.mu - DEFAULT_MU - 0.25 * (p_st.sigma - DEFAULT_SIGMA)) / 5.0
-                ) * shrink
-                f_p_win = (p_st.decayed_win - pn / 6.0) / (pn + 10.0) * 6.0
-                f_p_top3 = (p_st.decayed_top3 - pn * 0.5) / (pn + 8.0) * 2.0
+                    mu_eff - DEFAULT_MU - SIGMA_UNCERTAINTY_K * (p_st.sigma - VETERAN_SIGMA_REF)
+                ) / 5.0
+                f_p_win = (
+                    (p_st.decayed_win + 10.0 * ROOKIE_WIN_PRIOR) / (pn + 10.0) - 1.0 / 6.0
+                ) * 6.0
+                f_p_top3 = (
+                    (p_st.decayed_top3 + 8.0 * ROOKIE_TOP3_PRIOR) / (pn + 8.0) - 0.5
+                ) * 2.0
                 rec_len = len(p_st.recent_scores)
-                f_recent = sum(p_st.recent_scores) / (rec_len + 5.0) if rec_len else 0.0
+                f_recent = (
+                    sum(p_st.recent_scores) + 5.0 * ROOKIE_SCORE_PRIOR
+                ) / (rec_len + 5.0)
+                f_exp = math.log1p(min(p_st.matches, 25)) / math.log1p(25) - 0.5
 
                 player_matches = p_st.matches
                 player_mu = p_st.mu
@@ -257,10 +275,13 @@ class _RollingState:
                     round(sum(p_st.recent_places) / rec_len, 2) if rec_len else None
                 )
             else:
-                f_rating = 0.0
-                f_p_win = 0.0
-                f_p_top3 = 0.0
-                f_recent = 0.0
+                f_rating = (
+                    ROOKIE_MU_OFFSET - SIGMA_UNCERTAINTY_K * (DEFAULT_SIGMA - VETERAN_SIGMA_REF)
+                ) / 5.0
+                f_p_win = (ROOKIE_WIN_PRIOR - 1.0 / 6.0) * 6.0
+                f_p_top3 = (ROOKIE_TOP3_PRIOR - 0.5) * 2.0
+                f_recent = ROOKIE_SCORE_PRIOR
+                f_exp = -0.5
                 player_matches = 0
                 player_mu = DEFAULT_MU
                 player_sigma = DEFAULT_SIGMA
@@ -379,6 +400,7 @@ class _RollingState:
                 f_ban_pick,
                 f_mirror,
                 f_mirror_ban,
+                f_exp,
             ]
             metas.append(
                 {
@@ -851,11 +873,11 @@ class WinRatePredictService:
         total = len(ordered_feature_rows)
         if total < 40:
             theta_win = np.array(
-                [0.15, 0.1, 0.08, 0.35, 0.25, 0.2, 0.12, 0.08, -0.2, -0.15],
+                [0.15, 0.1, 0.08, 0.35, 0.25, 0.2, 0.12, 0.08, -0.2, -0.15, 0.15],
                 dtype=np.float64,
             )
             theta_rank = np.array(
-                [0.15, 0.12, 0.1, 0.3, 0.15, 0.12, 0.15, 0.15, 0.08, -0.15, -0.1],
+                [0.15, 0.12, 0.1, 0.3, 0.15, 0.12, 0.15, 0.15, 0.08, -0.15, -0.1, 0.05],
                 dtype=np.float64,
             )
             x_empty = np.zeros((0, 6, len(RAW_FEATURE_NAMES)))
