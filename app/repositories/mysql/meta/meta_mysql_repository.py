@@ -38,6 +38,23 @@ class MetaMySQLRepository:
         # TRUNCATE 在 MySQL 里属于 DDL 会隐式提交，这里显式提交收尾保持写法统一
         await self.session.commit()
 
+    async def count_knowledge(self) -> dict[str, int]:
+        """知识库健康概览用：元数据表 / 字段 / 指标的登记数量"""
+
+        async def _count(table: str) -> int:
+            return int(
+                (await self.session.execute(text(f"select count(*) from {table}")))
+                .scalar()
+                or 0
+            )
+
+        return {
+            "tables": await _count("table_info"),
+            "columns": await _count("column_info"),
+            "metrics": await _count("metric_info"),
+            "column_metrics": await _count("column_metric"),
+        }
+
     def save_table_infos(self, table_infos: list[TableInfo]):
         """批量保存表元数据。输入仍然是业务实体，而不是 ORM 模型"""
         self.session.add_all(

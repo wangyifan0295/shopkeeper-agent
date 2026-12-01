@@ -12,6 +12,7 @@ import dayjs from "dayjs";
 import {
   ArrowLeftOutlined,
   AuditOutlined,
+  CloudDownloadOutlined,
   CrownOutlined,
   LogoutOutlined,
   SettingOutlined,
@@ -39,6 +40,7 @@ import {
 } from "./adminApi";
 import { AuditLogsPage } from "./pages/AuditLogsPage";
 import { DimensionsAdminPage } from "./pages/DimensionsAdminPage";
+import { IngestAdminPage } from "./pages/IngestAdminPage";
 import { LoginPage } from "./pages/LoginPage";
 import { MatchesAdminPage } from "./pages/MatchesAdminPage";
 
@@ -47,7 +49,7 @@ dayjs.locale("zh-cn");
 const { Header, Sider, Content } = Layout;
 const { Text } = Typography;
 
-type AdminView = "matches" | "dimensions" | "audit";
+type AdminView = "matches" | "ingest" | "dimensions" | "audit";
 
 const MENU_ITEMS: {
   key: AdminView;
@@ -62,15 +64,21 @@ const MENU_ITEMS: {
     icon: <TrophyOutlined />,
   },
   {
+    key: "ingest",
+    label: "采集审核",
+    subtitle: "外部新对局增量拉取、借号指认与曾用名消歧，勾选批量入库",
+    icon: <CloudDownloadOutlined />,
+  },
+  {
     key: "dimensions",
     label: "维表配置",
-    subtitle: "集中维护赛季时间窗口、棋手目录与赛前禁用阵营",
+    subtitle: "赛季窗口、棋手目录、禁用阵营、选手映射与问数知识库运维",
     icon: <SettingOutlined />,
   },
   {
     key: "audit",
     label: "审计日志",
-    subtitle: "查阅管理端全量操作轨迹与变更前后 JSON 数据快照",
+    subtitle: "全量操作轨迹与快照对比，误删误改支持一键还原",
     icon: <AuditOutlined />,
   },
 ];
@@ -78,6 +86,7 @@ const MENU_ITEMS: {
 /** 从当前 Hash 解析管理台视图，默认对局管理 */
 function parseView(): AdminView {
   const hash = window.location.hash;
+  if (hash.startsWith("#admin/ingest")) return "ingest";
   if (hash.startsWith("#admin/dimensions")) return "dimensions";
   if (hash.startsWith("#admin/audit")) return "audit";
   return "matches";
@@ -311,6 +320,7 @@ function AdminAppContent() {
         <Content style={{ flex: 1, minHeight: 0, overflowY: "auto" }}>
           <div style={{ padding: 24, maxWidth: 1520, margin: "0 auto" }}>
             {view === "matches" && <MatchesAdminPage />}
+            {view === "ingest" && <IngestAdminPage />}
             {view === "dimensions" && <DimensionsAdminPage />}
             {view === "audit" && <AuditLogsPage />}
           </div>

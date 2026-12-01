@@ -116,3 +116,121 @@ export type PublicPlayerOption = {
   avg_place: number;
   recent_win_rate: number;
 };
+
+// ==================== 二期：选手映射 / 采集审核 / 知识库 ====================
+
+/** 选手全局曾用名映射行 */
+export type PlayerAlias = {
+  alias_name: string;
+  canonical_name: string;
+  note: string;
+  updated_at: string;
+};
+
+/** 座位来源：direct=本名 / identity=曾用名归一 / alias=映射规则 / manual=人工指认 / kept=按名保留 */
+export type SeatSource = "direct" | "identity" | "alias" | "manual" | "kept";
+
+/** 座位警告编码 */
+export type SeatWarning =
+  | "ambiguous_name"
+  | "unmapped_name"
+  | "new_player"
+  | "unknown_lord"
+  | "unknown_faction"
+  | "duplicated_in_match"
+  | "no_season_window";
+
+/** 采集暂存对局的席位明细 */
+export type StagingSeat = {
+  seat: number;
+  player_name: string;
+  lord_name: string;
+  final_place: number;
+  source: SeatSource;
+  warnings: SeatWarning[];
+  assigned_from?: string;
+};
+
+/** 原始抓取席位（展示曾用名痕迹用） */
+export type RawSeat = {
+  seat: number;
+  raw_name: string;
+  lord_name: string;
+};
+
+/** 采集暂存对局行 */
+export type StagingMatch = {
+  match_id: string;
+  status: "pending" | "ignored";
+  season: string;
+  match_date: string;
+  slot_hour: number;
+  banned_faction: string | null;
+  raw_seats: RawSeat[];
+  seats: StagingSeat[];
+  has_warning: number;
+  fetched_at: string;
+};
+
+/** 采集暂存分页响应（含顶部统计） */
+export type StagingPage = {
+  total: number;
+  page: number;
+  page_size: number;
+  rows: StagingMatch[];
+  stats: {
+    pending: number;
+    pending_warning: number;
+    ignored: number;
+  };
+};
+
+/** 合并预检结果 */
+export type MergePreview = {
+  from_name: string;
+  to_name: string;
+  affected_matches: {
+    match_id: string;
+    seat: number;
+    season: string;
+    match_date: string;
+  }[];
+  affected_count: number;
+  conflict_matches: { match_id: string; match_date: string }[];
+  has_conflict: boolean;
+};
+
+/** 知识库三库状态概览 */
+export type KnowledgeStatus = {
+  all_ok: boolean;
+  meta_mysql: {
+    ok: boolean;
+    tables: number;
+    columns: number;
+    metrics: number;
+    error?: string | null;
+  };
+  qdrant: {
+    ok: boolean;
+    column_points: number | null;
+    metric_points: number | null;
+  };
+  elasticsearch: {
+    ok: boolean;
+    value_documents: number | null;
+  };
+  /** meta_config.yaml 中的指标口径只读浏览 */
+  metric_catalog: {
+    name: string;
+    description: string;
+    alias: string[];
+  }[];
+  rebuild: {
+    running: boolean;
+    last_started_at: number | null;
+    last_finished_at: number | null;
+    last_duration_seconds: number | null;
+    last_error: string | null;
+    last_triggered_by: string;
+  };
+};

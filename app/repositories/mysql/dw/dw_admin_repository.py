@@ -551,6 +551,160 @@ class DWAdminRepository:
             {"match_id": match_id},
         )
 
+    # ==================== 选手昵称合并（二期） ====================
+
+    async def list_all_match_ids(self) -> set[str]:
+        """库内全部对局编号集合，供外部增量采集做差集比对"""
+        rows = await self.session.execute(text("select match_id from fact_match"))
+        return {str(row[0]) for row in rows.fetchall()}
+
+    async def list_season_windows(self) -> list[dict]:
+        """赛季时间窗口列表（升序），供采集审核按日期预填归属赛季"""
+        rows = (
+            (
+                await self.session.execute(
+                    text(
+                        "select season_code, start_time, end_time "
+                        "from dim_season order by sort_order asc, season_code asc"
+                    )
+                )
+            )
+            .mappings()
+            .fetchall()
+        )
+        return [
+            {
+                "season_code": row["season_code"],
+                "start_time": row["start_time"].date().isoformat()
+                if row["start_time"]
+                else "",
+                "end_time": row["end_time"].date().isoformat()
+                if row["end_time"]
+                else None,
+            }
+            for row in rows
+        ]
+
+    async def list_known_player_names(self) -> set[str]:
+        """库内出现过的全部选手昵称集合，供采集审核识别「库外首次出现」"""
+        rows = await self.session.execute(
+            text("select distinct player_name from fact_match_player")
+        )
+        return {str(row[0]) for row in rows.fetchall()}
+
+    async def player_name_exists(self, name: str) -> bool:
+        """某昵称在库内是否有过出场记录"""
+        return (
+            await self.session.execute(
+                text(
+                    "select 1 from fact_match_player where player_name = :name "
+                    "limit 1"
+                ),
+                {"name": name},
+            )
+        ).scalar() is not None
+
+    async def merge_preview(
+        self, from_name: str, to_name: str
+    ) -> tuple[list[dict], list[dict]]:
+        """合并预检：返回受影响对局列表与同场冲突对局列表
+
+        同场冲突 = 某一场里 from_name 与 to_name 同时在场（典型为借号同局），
+        直接合并会让该场出现两个 to_name，违反 6 人不重复不变式。
+        """
+        affected_rows = await self.session.execute(
+            text(
+                "select fmp.match_id, fmp.seat, fm.season, fm.match_date "
+                "from fact_match_player fmp "
+                "inner join fact_match fm on fm.match_id = fmp.match_id "
+                "where fmp.player_name = :from_name "
+                "order by fm.match_date desc, fm.slot_hour desc",
+            ),
+            {"from_name": from_name},
+        )
+        affected = [
+            {
+                "match_id": row[0],
+                "seat": int(row[1]),
+                "season": row[2],
+                "match_date": str(row[3]),
+            }
+            for row in affected_rows.fetchall()
+        ]
+
+        conflict_rows = await self.session.execute(
+            text(
+                "select fmp.match_id, fm.match_date "
+                "from fact_match_player fmp "
+                "inner join fact_match fm on fm.match_id = fmp.match_id "
+                "where fmp.match_id in ("
+                "  select match_id from fact_match_player where player_name = :from_name"
+                ") and fmp.player_name = :to_name "
+                "order by fm.match_date desc",
+            ),
+            {"from_name": from_name, "to_name": to_name},
+        )
+        conflicts = [
+            {"match_id": row[0], "match_date": str(row[1])}
+            for row in conflict_rows.fetchall()
+        ]
+        return affected, conflicts
+
+    async def merge_execute_rows(self, from_name: str, to_name: str) -> list[dict]:
+        """事务内执行昵称合并，返回被修改的 (match_id, seat, 原名) 精确快照
+
+        调用前必须已通过 merge_preview 确认无同场冲突。
+        """
+        snapshot_rows = await self.session.execute(
+            text(
+                "select match_id, seat from fact_match_player "
+                "where player_name = :from_name for update"
+            ),
+            {"from_name": from_name},
+        )
+        snapshot = [
+            {"match_id": row[0], "seat": int(row[1]), "old_name": from_name}
+            for row in snapshot_rows.fetchall()
+        ]
+        await self.session.execute(
+            text(
+                "update fact_match_player set player_name = :to_name "
+                "where player_name = :from_name"
+            ),
+            {"from_name": from_name, "to_name": to_name},
+        )
+        return snapshot
+
+    async def restore_player_rows(
+        self, from_name: str, rows: list[dict]
+    ) -> tuple[int, int]:
+        """按 (match_id, seat) 精准还原合并前的昵称，且只还原现名仍是
+        合并目标名的行——若还原前有人改过那一席，绝不盲目覆盖。
+
+        返回 (实际还原行数, 现名已变化被跳过的行数)。
+        """
+        restored = 0
+        skipped = 0
+        for row in rows:
+            result = await self.session.execute(
+                text(
+                    "update fact_match_player set player_name = :name "
+                    "where match_id = :match_id and seat = :seat "
+                    "and player_name = :expected"
+                ),
+                {
+                    "name": row["old_name"],
+                    "match_id": row["match_id"],
+                    "seat": int(row["seat"]),
+                    "expected": from_name,
+                },
+            )
+            if int(result.rowcount or 0) > 0:
+                restored += 1
+            else:
+                skipped += 1
+        return restored, skipped
+
     # ==================== ES 值域同步辅助 ====================
 
     async def list_distinct_values(

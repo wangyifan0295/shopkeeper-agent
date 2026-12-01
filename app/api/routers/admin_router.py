@@ -5,13 +5,14 @@
 - 认证会话：登录（限流 + 防爆破锁 + 恒定耗时校验）/ 登出（代次失效）/ 自检
 - 赛季、棋手、阵营维表的增删改与上下架（外键引用保护）
 - 6 人对局的事务级增删改查（6 席位严格完备校验）
-- 审计流水分页查询与手动缓存刷新
+- 审计流水分页查询、手动缓存刷新与审计快照一键还原
+- 二期：选手曾用名映射、历史战绩合并、外部增量采集审核、知识库运维
 除登录外全部经由 require_admin 守卫（HttpOnly Cookie JWT + CSRF 双重校验）。
 所有请求体模型开启 extra=forbid，杜绝未知字段混入。
 """
 
 from datetime import date, datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
@@ -21,6 +22,8 @@ from app.api.admin_dependencies import (
     AdminAuthDep,
     get_admin_audit_repository,
     get_admin_dw_service,
+    get_admin_ingest_service,
+    get_admin_knowledge_service,
     limiter,
     require_admin,
 )
@@ -34,6 +37,8 @@ from app.services.admin_auth_service import (
     admin_auth_service,
 )
 from app.services.admin_dw_service import AdminDWService
+from app.services.admin_ingest_service import AdminIngestService
+from app.services.admin_knowledge_service import AdminKnowledgeService
 
 # 认证路由独立挂载：login 不走 require_admin 守卫，logout / me 需要
 admin_auth_router = APIRouter(tags=["admin-auth"])
@@ -497,3 +502,267 @@ async def refresh_cache_handler(
 ):
     """手动清空胜率预测缓存并触发一次 ES 值域增量对齐"""
     return await service.refresh_cache(auth, background_tasks)
+
+
+# ==================== 选手曾用名映射（二期） ====================
+
+
+class AliasUpsertRequest(BaseModel):
+    """新增 / 更新一条曾用名映射的请求体"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    alias_name: str = Field(min_length=1, max_length=50, description="曾用名 / 小号昵称")
+    canonical_name: str = Field(
+        min_length=1, max_length=50, description="归一后的标准选手名"
+    )
+    note: str = Field(default="", max_length=255, description="备注说明")
+
+
+@admin_router.get("/player-aliases")
+async def list_player_aliases_handler(
+    service: Annotated[AdminDWService, Depends(get_admin_dw_service)],
+    keyword: Annotated[str, Query(description="曾用名 / 标准名关键词")] = "",
+):
+    """全局曾用名映射字典（采集审核第二层消歧依据）"""
+    return {
+        "aliases": await service.list_player_aliases(keyword=keyword.strip())
+    }
+
+
+@admin_router.post("/player-aliases")
+async def upsert_player_alias_handler(
+    payload: AliasUpsertRequest,
+    background_tasks: BackgroundTasks,
+    auth: AdminAuthDep,
+    service: Annotated[AdminDWService, Depends(get_admin_dw_service)],
+):
+    """新增 / 更新映射并联动刷新待审核队列中的同名座位"""
+    return await service.upsert_player_alias(
+        payload.alias_name.strip(),
+        payload.canonical_name.strip(),
+        payload.note.strip(),
+        auth,
+        background_tasks,
+    )
+
+
+@admin_router.post("/player-aliases/import")
+async def import_player_aliases_handler(
+    background_tasks: BackgroundTasks,
+    auth: AdminAuthDep,
+    service: Annotated[AdminDWService, Depends(get_admin_dw_service)],
+):
+    """一次性导入本地存量账本 canonical-renames.json 的映射规则"""
+    return await service.import_player_alias_ledger(auth, background_tasks)
+
+
+@admin_router.delete("/player-aliases/{alias_name}")
+async def delete_player_alias_handler(
+    alias_name: str,
+    auth: AdminAuthDep,
+    service: Annotated[AdminDWService, Depends(get_admin_dw_service)],
+):
+    """删除一条映射规则（只影响后续拉取，不改已入库数据）"""
+    return await service.delete_player_alias(alias_name, auth)
+
+
+# ==================== 历史选手战绩合并（二期） ====================
+
+
+class MergeRequest(BaseModel):
+    """历史昵称合并的请求体（预检与执行共用同一结构）"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    from_name: str = Field(
+        min_length=1, max_length=50, description="待合并的原昵称"
+    )
+    to_name: str = Field(
+        min_length=1, max_length=50, description="归属的目标标准名"
+    )
+
+
+@admin_router.post("/players/merge-preview")
+async def merge_players_preview_handler(
+    payload: MergeRequest,
+    auth: AdminAuthDep,
+    service: Annotated[AdminDWService, Depends(get_admin_dw_service)],
+):
+    """Dry-Run 预检：受影响场次列表与同场冲突检测，不落任何修改"""
+    return await service.merge_players_preview(
+        payload.from_name.strip(), payload.to_name.strip()
+    )
+
+
+@admin_router.post("/players/merge")
+async def merge_players_handler(
+    payload: MergeRequest,
+    background_tasks: BackgroundTasks,
+    auth: AdminAuthDep,
+    service: Annotated[AdminDWService, Depends(get_admin_dw_service)],
+):
+    """事务执行历史昵称合并（行级快照可一键还原）"""
+    return await service.merge_players_execute(
+        payload.from_name.strip(),
+        payload.to_name.strip(),
+        auth,
+        background_tasks,
+    )
+
+
+# ==================== 审计快照一键还原（二期） ====================
+
+
+@admin_router.post("/audit-logs/{log_id}/restore")
+async def restore_audit_log_handler(
+    log_id: int,
+    background_tasks: BackgroundTasks,
+    auth: AdminAuthDep,
+    service: Annotated[AdminDWService, Depends(get_admin_dw_service)],
+):
+    """按指定审计流水的 before_json 事务级一键还原数据"""
+    return await service.restore_audit_log(log_id, auth, background_tasks)
+
+
+# ==================== 采集审核（二期） ====================
+
+
+@admin_router.post("/ingest/fetch")
+async def ingest_fetch_handler(
+    auth: AdminAuthDep,
+    service: Annotated[AdminIngestService, Depends(get_admin_ingest_service)],
+):
+    """从外部数据源增量拉取未入库对局写入待审暂存表（互斥锁保护）"""
+    return await service.fetch_new_matches(auth)
+
+
+@admin_router.get("/ingest/staging")
+async def ingest_staging_handler(
+    service: Annotated[AdminIngestService, Depends(get_admin_ingest_service)],
+    status: Annotated[
+        Literal["pending", "ignored"],
+        Query(description="pending=待审 / ignored=已忽略"),
+    ] = "pending",
+    warning_filter: Annotated[
+        str, Query(description="warning=含警告 / clean=无警告 / 空=全部")
+    ] = "",
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=100)] = 20,
+):
+    """分页查看待审 / 已忽略对局与冲突统计"""
+    return await service.list_staging(
+        status=status,
+        warning_filter=warning_filter,
+        page=page,
+        page_size=page_size,
+    )
+
+
+class SeatAssignRequest(BaseModel):
+    """座位借号指认请求体"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    seat: int = Field(ge=1, le=6, description="座位号 1-6")
+    player_name: str = Field(
+        min_length=1, max_length=50, description="真实选手昵称"
+    )
+    scope: Literal["match", "global"] = Field(
+        description="match=仅本场借号指认 / global=写入全局曾用名映射"
+    )
+    note: str = Field(default="", max_length=255, description="备注（全局映射时生效）")
+
+
+@admin_router.patch("/ingest/staging/{match_id}/seat")
+async def ingest_assign_seat_handler(
+    match_id: str,
+    payload: SeatAssignRequest,
+    auth: AdminAuthDep,
+    service: Annotated[AdminIngestService, Depends(get_admin_ingest_service)],
+):
+    """指认单场某座位选手：仅本场借号，或同步写入全局曾用名映射"""
+    return await service.assign_seat(
+        match_id,
+        payload.seat,
+        payload.player_name.strip(),
+        payload.scope,
+        payload.note.strip(),
+        auth,
+    )
+
+
+class IngestCommitRequest(BaseModel):
+    """批量入库请求体：ids 为空 = 一键入库全部无冲突场次"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    match_ids: list[str] = Field(
+        default_factory=list,
+        max_length=100,
+        description="勾选的待审对局编号，空列表表示全部无冲突场次",
+    )
+
+
+@admin_router.post("/ingest/commit")
+async def ingest_commit_handler(
+    payload: IngestCommitRequest,
+    background_tasks: BackgroundTasks,
+    auth: AdminAuthDep,
+    service: Annotated[AdminIngestService, Depends(get_admin_ingest_service)],
+):
+    """勾选对局单事务批量入库 dw，自动刷新预测缓存与 ES 值域"""
+    return await service.commit_matches(
+        [mid.strip() for mid in payload.match_ids if mid.strip()],
+        auth,
+        background_tasks,
+    )
+
+
+class IngestIgnoreRequest(BaseModel):
+    """批量忽略 / 恢复待审请求体"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    match_ids: list[str] = Field(
+        min_length=1, max_length=100, description="目标对局编号列表"
+    )
+    ignored: bool = Field(description="true=忽略废局 / false=恢复待审")
+
+
+@admin_router.post("/ingest/ignore")
+async def ingest_ignore_handler(
+    payload: IngestIgnoreRequest,
+    auth: AdminAuthDep,
+    service: Annotated[AdminIngestService, Depends(get_admin_ingest_service)],
+):
+    """批量忽略废局 / 恢复待审（忽略的场次下次拉取不再弹出）"""
+    return await service.ignore_matches(
+        [mid.strip() for mid in payload.match_ids if mid.strip()],
+        payload.ignored,
+        auth,
+    )
+
+
+# ==================== 问数知识库运维（二期） ====================
+
+
+@admin_router.get("/knowledge/status")
+async def knowledge_status_handler(
+    service: Annotated[
+        AdminKnowledgeService, Depends(get_admin_knowledge_service)
+    ],
+):
+    """Meta MySQL / Qdrant / ES 三库索引规模与健康状态概览"""
+    return await service.get_status()
+
+
+@admin_router.post("/knowledge/rebuild")
+async def knowledge_rebuild_handler(
+    auth: AdminAuthDep,
+    service: Annotated[
+        AdminKnowledgeService, Depends(get_admin_knowledge_service)
+    ],
+):
+    """异步触发元数据知识库全量重建（互斥锁 + 冷却窗口保护）"""
+    return await service.trigger_rebuild(auth)

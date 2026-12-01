@@ -48,6 +48,14 @@ class ValueESRepository:
         if await self.client.indices.exists(index=self.index_name):
             await self.client.indices.delete(index=self.index_name)
 
+    async def count_documents(self) -> int:
+        """索引内文档总数，供知识库健康概览"""
+        if not await self.client.indices.exists(index=self.index_name):
+            return 0
+        return int(
+            (await self.client.count(index=self.index_name))["count"]
+        )
+
     async def index(self, value_infos: list[ValueInfo], batch_size=20):
         """分批写入字段取值，避免一次 bulk 过大"""
         if not value_infos:

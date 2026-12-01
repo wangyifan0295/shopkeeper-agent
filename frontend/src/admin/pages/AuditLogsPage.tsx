@@ -1,13 +1,14 @@
 /**
  * 审计日志页
  * 分页展示全部管理操作流水：时间、中文动作标签、摘要、目标对象、操作者、IP 与 request_id。
- * 点击「详情」弹出抽屉并排对比 before_json / after_json 完整快照，
- * 误删或误改的数据可据此核查还原。
+ * 点击「详情」弹出抽屉并排对比 before_json / after_json 完整快照；
+ * 对局误删/误改与选手误合并支持「还原至变更前状态」一键回滚（二次确认）。
  */
 import {
   ClearOutlined,
   FileSearchOutlined,
   ReloadOutlined,
+  RollbackOutlined,
   SearchOutlined,
 } from "@ant-design/icons";
 import {
@@ -17,6 +18,7 @@ import {
   Col,
   Drawer,
   Input,
+  Popconfirm,
   Row,
   Select,
   Space,
@@ -26,7 +28,7 @@ import {
   Typography,
 } from "antd";
 import { useCallback, useEffect, useState } from "react";
-import { fetchAuditActions, fetchAuditLogs } from "../adminApi";
+import { fetchAuditActions, fetchAuditLogs, restoreAuditLog } from "../adminApi";
 import type { AdminAuditLog } from "../types";
 
 const { Text } = Typography;
@@ -51,7 +53,20 @@ const ACTION_META: Record<string, { label: string; color: string }> = {
   "match.create": { label: "新增对局", color: "blue" },
   "match.update": { label: "编辑对局", color: "geekblue" },
   "match.delete": { label: "删除对局", color: "red" },
+  "match.restore": { label: "对局还原留痕", color: "purple" },
+  "player.merge": { label: "合并选手昵称", color: "red" },
+  "audit.restore": { label: "审计一键还原", color: "purple" },
+  "alias.upsert": { label: "设置曾用名映射", color: "cyan" },
+  "alias.delete": { label: "删除曾用名映射", color: "orange" },
+  "alias.import": { label: "导入映射账本", color: "cyan" },
+  "ingest.fetch": { label: "采集拉取", color: "blue" },
+  "ingest.commit": { label: "批量入库", color: "green" },
+  "ingest.commit_match": { label: "采集入库单场", color: "green" },
+  "ingest.assign": { label: "座位指认", color: "geekblue" },
+  "ingest.ignore": { label: "忽略废局", color: "orange" },
+  "ingest.restore": { label: "恢复待审", color: "blue" },
   "cache.refresh": { label: "刷新缓存与索引", color: "purple" },
+  "knowledge.rebuild": { label: "知识库重建", color: "purple" },
 };
 
 const TARGET_TYPE_LABELS: Record<string, string> = {
@@ -60,8 +75,13 @@ const TARGET_TYPE_LABELS: Record<string, string> = {
   lord: "棋手目录",
   faction: "禁用阵营",
   match: "比赛对局",
+  player: "选手",
+  ingest: "采集审核",
   cache: "系统缓存",
 };
+
+/** 支持一键还原的动作类型（与后端 RESTORABLE_ACTIONS 保持一致） */
+const RESTORABLE_ACTIONS = new Set(["match.delete", "match.update", "player.merge"]);
 
 /** 兼容早期历史审计记录中的旧称谓，展示时统一规整为「棋手」 */
 function normalizeLegacySummary(summary: string): string {
@@ -135,6 +155,22 @@ export function AuditLogsPage() {
     setKeywordInput("");
     setKeyword("");
     setPage(1);
+  };
+
+  const [restoring, setRestoring] = useState(false);
+
+  const handleRestore = async (log: AdminAuditLog) => {
+    setRestoring(true);
+    try {
+      await restoreAuditLog(log.id);
+      message.success(`已按审计流水 #${log.id} 还原数据，预测缓存已刷新`);
+      setDetail(null);
+      void load();
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : "还原失败");
+    } finally {
+      setRestoring(false);
+    }
   };
 
   const actionOptions = Array.from(
@@ -307,9 +343,33 @@ export function AuditLogsPage() {
 
       <Drawer
         title={
-          detail
-            ? `审计详情 #${detail.id} · ${ACTION_META[detail.action]?.label ?? detail.action}`
-            : "审计详情"
+          <Space size={10}>
+            <span>
+              {detail
+                ? `审计详情 #${detail.id} · ${ACTION_META[detail.action]?.label ?? detail.action}`
+                : "审计详情"}
+            </span>
+            {detail && RESTORABLE_ACTIONS.has(detail.action) && detail.before_json && (
+              <Popconfirm
+                title="还原至该条变更前的状态？"
+                description="回滚操作本身也会写入审计流水，可再次还原。"
+                okText="确认还原"
+                cancelText="取消"
+                onConfirm={() => void handleRestore(detail)}
+              >
+                <Button
+                  size="small"
+                  type="primary"
+                  ghost
+                  danger
+                  icon={<RollbackOutlined />}
+                  loading={restoring}
+                >
+                  还原至变更前状态
+                </Button>
+              </Popconfirm>
+            )}
+          </Space>
         }
         width={880}
         open={detail !== null}

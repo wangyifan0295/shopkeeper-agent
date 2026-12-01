@@ -50,6 +50,28 @@ CREATE TABLE IF NOT EXISTS admin.admin_audit_log (
     INDEX idx_action (action)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='管理端全链路操作审计表';
 
+CREATE TABLE IF NOT EXISTS admin.player_alias_map (
+    alias_name     VARCHAR(50)  PRIMARY KEY COMMENT '曾用名或小号昵称',
+    canonical_name VARCHAR(50)  NOT NULL COMMENT '归一后的标准选手昵称',
+    note           VARCHAR(255) NOT NULL DEFAULT '' COMMENT '备注说明',
+    updated_at     DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    INDEX idx_canonical (canonical_name)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='选手全局曾用名映射表';
+
+CREATE TABLE IF NOT EXISTS admin.ingest_staging_match (
+    match_id        VARCHAR(32) PRIMARY KEY COMMENT '外部对局唯一键，如 2026-12-01T20-万象大赛',
+    status          VARCHAR(16) NOT NULL DEFAULT 'pending' COMMENT '状态：pending=待审 / ignored=已忽略',
+    season          VARCHAR(16) NOT NULL COMMENT '预判归属赛季编码',
+    match_date      DATE        NOT NULL COMMENT '本地对局日期',
+    slot_hour       TINYINT     NOT NULL COMMENT '本地对局整点 0-23',
+    banned_faction  VARCHAR(20) NULL     COMMENT '禁用阵营',
+    raw_seats_json  JSON        NOT NULL COMMENT '原始抓取与身份消歧标签明细（6 席位）',
+    seats_json      JSON        NOT NULL COMMENT '当前待入库席位明细（含人工借号指认或映射结果）',
+    has_warning     TINYINT     NOT NULL DEFAULT 0 COMMENT '是否含同名冲突/新棋手等需重点核对项',
+    fetched_at      DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    INDEX idx_status_date (status, match_date DESC, slot_hour DESC)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='外部采集对局待审暂存表';
+
 CREATE USER IF NOT EXISTS 'dw_readonly'@'%' IDENTIFIED BY '${DW_RO_PW}';
 GRANT SELECT ON dw.dim_season        TO 'dw_readonly'@'%';
 GRANT SELECT ON dw.dim_faction       TO 'dw_readonly'@'%';

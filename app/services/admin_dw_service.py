@@ -11,6 +11,7 @@
    BackgroundTasks 幂等写入 ES 值域索引，不 drop_index，问数全程零中断。
 """
 
+import json
 from dataclasses import dataclass
 from typing import Any
 
@@ -20,7 +21,9 @@ from app.core.context import request_id_ctx_var
 from app.core.log import logger
 from app.entities.value_info import ValueInfo
 from app.repositories.es.value_es_repository import ValueESRepository
+from app.repositories.mysql.admin.admin_alias_repository import AdminAliasRepository
 from app.repositories.mysql.admin.admin_audit_repository import AdminAuditRepository
+from app.repositories.mysql.admin.admin_ingest_repository import AdminIngestRepository
 from app.repositories.mysql.dw.dw_admin_repository import DWAdminRepository
 from app.services.winrate_predict_service import winrate_predict_service
 
@@ -62,10 +65,15 @@ class AdminDWService:
         dw_repository: DWAdminRepository,
         audit_repository: AdminAuditRepository,
         value_es_repository: ValueESRepository,
+        alias_repository: AdminAliasRepository | None = None,
+        ingest_repository: "AdminIngestRepository | None" = None,
     ):
         self.repository = dw_repository
         self.audit_repository = audit_repository
         self.value_es_repository = value_es_repository
+        self.alias_repository = alias_repository
+        # 映射规则变更后联动刷新待审核队列需要暂存仓储（无暂存场景可缺省）
+        self.ingest_repository = ingest_repository
 
     # ==================== 审计与同步公共逻辑 ====================
 
@@ -587,3 +595,372 @@ class AdminDWService:
                 column: len(values) for column, values in values_by_column.items()
             },
         }
+
+    # ==================== 选手曾用名映射（二期） ====================
+
+    async def list_player_aliases(self, keyword: str = "") -> list[dict]:
+        """全局曾用名映射列表（采集审核第二层消歧的字典来源）"""
+        return await self.alias_repository.list_aliases(keyword)
+
+    async def upsert_player_alias(
+        self,
+        alias_name: str,
+        canonical_name: str,
+        note: str,
+        auth: AdminAuthContext,
+        background_tasks: BackgroundTasks,
+    ) -> dict:
+        """新增 / 更新一条映射规则，并联动刷新所有待审核场次的席位名"""
+        if alias_name == canonical_name:
+            raise HTTPException(422, "曾用名与标准名不能相同")
+        if not await self.repository.player_name_exists(canonical_name):
+            # 标准名必须在库内有过出场，防止把小号映射到一个拼错的空名
+            raise HTTPException(
+                409, f"标准名「{canonical_name}」在库内没有任何出场记录，请先核对"
+            )
+
+        async with self.alias_repository.session.begin():
+            await self.alias_repository.upsert_alias(alias_name, canonical_name, note)
+
+        # 联动：待审核队列中所有命中该映射的座位实时刷新
+        # （刷新暂存的方法在采集暂存仓储上，映射变更影响的是采集审核队列）
+        refreshed = 0
+        if self.ingest_repository is not None:
+            async with self.ingest_repository.session.begin():
+                refreshed = await self.ingest_repository.refresh_pending_with_alias_map(
+                    {alias_name: canonical_name}
+                )
+
+        await self._write_audit(
+            action="alias.upsert",
+            target_type="player",
+            target_id=alias_name,
+            summary=f"设置曾用名映射 {alias_name} → {canonical_name}"
+            + (f"（已联动刷新 {refreshed} 场待审核对局）" if refreshed else ""),
+            after={"alias": alias_name, "canonical": canonical_name, "note": note},
+            auth=auth,
+        )
+        return {
+            "alias_name": alias_name,
+            "canonical_name": canonical_name,
+            "refreshed_staging": refreshed,
+        }
+
+    async def delete_player_alias(
+        self, alias_name: str, auth: AdminAuthContext
+    ) -> dict:
+        """删除一条映射规则（只影响后续拉取，不改已入库数据）"""
+        async with self.alias_repository.session.begin():
+            await self.alias_repository.delete_alias(alias_name)
+
+        await self._write_audit(
+            action="alias.delete",
+            target_type="player",
+            target_id=alias_name,
+            summary=f"删除曾用名映射 {alias_name}",
+            before={"alias": alias_name},
+            auth=auth,
+        )
+        return {"deleted": alias_name}
+
+    async def import_player_alias_ledger(
+        self, auth: AdminAuthContext, background_tasks: BackgroundTasks
+    ) -> dict:
+        """一次性导入本地存量账本 canonical-renames.json 的映射规则"""
+        try:
+            async with self.alias_repository.session.begin():
+                result = await self.alias_repository.import_local_ledger()
+        except FileNotFoundError as exc:
+            raise HTTPException(404, str(exc))
+
+        # 全量规则重载后统一刷新一遍待审核队列
+        # （load 单独包事务：隐式 autobegin 的事务若不关闭，
+        #   同一 Session 上后续任何 session.begin 都会报 already begun）
+        async with self.alias_repository.session.begin():
+            alias_map = await self.alias_repository.load_alias_map()
+        refreshed = 0
+        if self.ingest_repository is not None:
+            async with self.ingest_repository.session.begin():
+                refreshed = await self.ingest_repository.refresh_pending_with_alias_map(
+                    alias_map
+                )
+
+        await self._write_audit(
+            action="alias.import",
+            target_type="player",
+            target_id="",
+            summary=(
+                f"导入本地存量映射账本：新增/覆盖 {result['imported']} 条，"
+                f"跳过 {result['skipped']} 条，联动刷新 {refreshed} 场待审核对局"
+            ),
+            after=result,
+            auth=auth,
+        )
+        return {**result, "refreshed_staging": refreshed}
+
+    # ==================== 历史选手战绩合并（二期） ====================
+
+    async def merge_players_preview(
+        self, from_name: str, to_name: str
+    ) -> dict:
+        """合并预检（Dry-Run）：受影响场次与同场冲突检测，不落任何修改"""
+        if from_name == to_name:
+            raise HTTPException(422, "原昵称与目标标准名不能相同")
+        if not await self.repository.player_name_exists(from_name):
+            raise HTTPException(
+                404, f"原昵称「{from_name}」在库内没有任何出场记录"
+            )
+        if not await self.repository.player_name_exists(to_name):
+            raise HTTPException(
+                404, f"目标标准名「{to_name}」在库内没有任何出场记录"
+            )
+
+        affected, conflicts = await self.repository.merge_preview(from_name, to_name)
+        return {
+            "from_name": from_name,
+            "to_name": to_name,
+            "affected_matches": affected,
+            "affected_count": len(affected),
+            "conflict_matches": conflicts,
+            "has_conflict": bool(conflicts),
+        }
+
+    async def merge_players_execute(
+        self,
+        from_name: str,
+        to_name: str,
+        auth: AdminAuthContext,
+        background_tasks: BackgroundTasks,
+    ) -> dict:
+        """事务执行历史昵称合并：before 快照精确到每一行 (match_id, seat)"""
+
+        async with self.repository.session.begin():
+            # 锁定重做预检：确认此刻仍无同场冲突，防止预检与执行间的并发修改
+            _, conflicts = await self.repository.merge_preview(from_name, to_name)
+            if conflicts:
+                raise HTTPException(
+                    409,
+                    f"存在同场冲突 {len(conflicts)} 场（如 "
+                    f"{conflicts[0]['match_id']}），请先在对局管理核实这些场次",
+                )
+            snapshot = await self.repository.merge_execute_rows(from_name, to_name)
+
+        if not snapshot:
+            raise HTTPException(404, f"原昵称「{from_name}」没有可合并的出场记录")
+
+        await self._write_audit(
+            action="player.merge",
+            target_type="player",
+            target_id=to_name,
+            summary=(
+                f"合并历史选手昵称 {from_name} → {to_name}，"
+                f"共 {len(snapshot)} 个座位"
+            ),
+            before={"from_name": from_name, "to_name": to_name, "rows": snapshot},
+            after={"from_name": from_name, "to_name": to_name, "count": len(snapshot)},
+            auth=auth,
+        )
+        winrate_predict_service.invalidate_cache()
+        self._schedule_es_sync(background_tasks, {COLUMN_PLAYER_NAME: {to_name}})
+        return {
+            "from_name": from_name,
+            "to_name": to_name,
+            "merged_rows": len(snapshot),
+        }
+
+    # ==================== 审计快照一键还原（二期） ====================
+
+    # 支持一键还原的动作类型：未列出的动作还原入口直接拒绝
+    RESTORABLE_ACTIONS = frozenset(
+        {"match.delete", "match.update", "player.merge"}
+    )
+
+    async def restore_audit_log(
+        self,
+        log_id: int,
+        auth: AdminAuthContext,
+        background_tasks: BackgroundTasks,
+    ) -> dict:
+        """按审计流水 before_json 事务级还原数据，还原动作本身也写入新审计"""
+
+        # 读取包进显式事务：出块即提交关闭，避免隐式事务
+        # 阻塞同一 Session 上后续 write_log_now 的 begin
+        async with self.audit_repository.session.begin():
+            log = await self.audit_repository.get_log(log_id)
+        if log is None:
+            raise HTTPException(404, f"审计流水 #{log_id} 不存在")
+        action = str(log["action"])
+        if action not in self.RESTORABLE_ACTIONS:
+            raise HTTPException(
+                409, f"动作 {action} 不支持一键还原（仅对局增删改与选手合并可还原）"
+            )
+        if not log["before_json"]:
+            raise HTTPException(409, f"审计流水 #{log_id} 缺少变更前快照，无法还原")
+
+        try:
+            before = json.loads(log["before_json"])
+        except (json.JSONDecodeError, TypeError) as exc:
+            raise HTTPException(
+                409, f"审计流水 #{log_id} 的变更前快照已损坏，无法还原"
+            ) from exc
+
+        if action == "match.delete":
+            result = await self._restore_deleted_match(before)
+            summary = f"还原误删对局 {before.get('match_id')}"
+        elif action == "match.update":
+            result = await self._restore_updated_match(before, auth)
+            summary = f"将对局 {before.get('match_id')} 回滚至变更前状态"
+        else:
+            restored, skipped = await self._restore_merged_player(before)
+            result = {"restored_rows": restored, "skipped_changed_rows": skipped}
+            summary = (
+                f"拆开误合并昵称 {before.get('from_name')} ← {before.get('to_name')}，"
+                f"还原 {restored} 个座位"
+                + (f"（{skipped} 个座位已被后续修改，跳过）" if skipped else "")
+            )
+
+        await self._write_audit(
+            # 还原动作统一记 audit.restore；match.update 覆盖前状态另有
+            # match.restore 流水使其可再还原，这里不重复记录
+            action="audit.restore",
+            target_type=str(log["target_type"]),
+            target_id=str(log["target_id"]),
+            summary=f"{summary}（依据审计流水 #{log_id}）",
+            before={"source_log_id": log_id},
+            after=result if isinstance(result, dict) else None,
+            auth=auth,
+        )
+        winrate_predict_service.invalidate_cache()
+        self._schedule_es_sync(
+            background_tasks, {COLUMN_PLAYER_NAME: {str(before.get("to_name", ""))}}
+            if action == "player.merge"
+            else {}
+        )
+        return {"restored": True, "action": f"{action}.restore", "detail": result}
+
+    async def _restore_deleted_match(self, before: dict[str, Any]) -> dict:
+        """按快照插回误删的对局头信息与 6 条席位明细"""
+        match_id = str(before.get("match_id", ""))
+        if not match_id:
+            raise HTTPException(409, "快照缺少对局编号，无法还原")
+        async with self.repository.session.begin():
+            if await self.repository.match_exists(match_id):
+                raise HTTPException(
+                    409,
+                    f"对局 {match_id} 当前已存在（可能重新录入过），"
+                    "为避免重复数据已阻止还原",
+                )
+            # 引用完整性：快照里的赛季 / 阵营 / 棋手必须仍然有效
+            season = str(before.get("season", ""))
+            if not await self.repository.season_exists(season):
+                raise HTTPException(
+                    409, f"快照中的赛季 {season} 已不存在，无法还原，请先补建赛季"
+                )
+            banned = before.get("banned_faction")
+            if banned and not await self.repository.faction_exists(str(banned)):
+                raise HTTPException(
+                    409,
+                    f"快照中的禁用阵营 {banned} 已不存在，无法还原，请先补建阵营",
+                )
+            missing_lords = [
+                seat["lord_name"]
+                for seat in before.get("players", [])
+                if not await self.repository.lord_exists(seat["lord_name"])
+            ]
+            if missing_lords:
+                raise HTTPException(
+                    409,
+                    f"快照中的棋手 {'、'.join(sorted(set(missing_lords)))} "
+                    "已不存在，无法还原，请先补建棋手",
+                )
+
+            header = {
+                "match_id": match_id,
+                "season": season,
+                "match_date": before["match_date"],
+                "slot_hour": int(before["slot_hour"]),
+                "banned_faction": before.get("banned_faction"),
+            }
+            seats = [
+                {
+                    "seat": int(seat["seat"]),
+                    "player_name": str(seat["player_name"]),
+                    "lord_name": str(seat["lord_name"]),
+                    "final_place": int(seat["final_place"]),
+                }
+                for seat in before.get("players", [])
+            ]
+            await self.repository.insert_match(header, seats)
+            restored = await self.repository.get_match(match_id)
+        return restored  # type: ignore[return-value]
+
+    async def _restore_updated_match(
+        self, before: dict[str, Any], auth: AdminAuthContext
+    ) -> dict:
+        """用快照覆盖恢复误改对局，覆盖前把当前状态记录到还原审计里"""
+        match_id = str(before.get("match_id", ""))
+        async with self.repository.session.begin():
+            current = await self.repository.get_match_for_update(match_id)
+            if current is None:
+                raise HTTPException(
+                    409, f"对局 {match_id} 当前不存在，请改用「还原误删对局」"
+                )
+            # 引用有效性与 insert 相同口径
+            season = str(before.get("season", ""))
+            if not await self.repository.season_exists(season):
+                raise HTTPException(
+                    409, f"快照中的赛季 {season} 已不存在，无法还原"
+                )
+            banned = before.get("banned_faction")
+            if banned and not await self.repository.faction_exists(str(banned)):
+                raise HTTPException(
+                    409, f"快照中的禁用阵营 {banned} 已不存在，无法还原"
+                )
+            header = {
+                "match_id": match_id,
+                "season": season,
+                "match_date": before["match_date"],
+                "slot_hour": int(before["slot_hour"]),
+                "banned_faction": banned,
+            }
+            seats = [
+                {
+                    "seat": int(seat["seat"]),
+                    "player_name": str(seat["player_name"]),
+                    "lord_name": str(seat["lord_name"]),
+                    "final_place": int(seat["final_place"]),
+                }
+                for seat in before.get("players", [])
+            ]
+            await self.repository.update_match_row(match_id, header)
+            await self.repository.delete_match_seats(match_id)
+            await self.repository.insert_match_seats(match_id, seats)
+            restored = await self.repository.get_match(match_id)
+
+        # 覆盖前的状态单独留痕，保证「还原」这一步本身也可再还原
+        await self._write_audit(
+            action="match.restore",
+            target_type="match",
+            target_id=match_id,
+            summary=f"对局 {match_id} 被审计还原覆盖（覆盖前状态见 before 快照）",
+            before=current,
+            after=restored,
+            auth=auth,
+        )
+        return {"match_id": match_id, "overwritten_state": current}
+
+    async def _restore_merged_player(
+        self, before: dict[str, Any]
+    ) -> tuple[int, int]:
+        """按 (match_id, seat, old_name) 精准还原误合并，绝不误伤目标选手原生场次"""
+        rows = before.get("rows") or []
+        if not rows:
+            raise HTTPException(409, "合并快照缺少行级明细，无法还原")
+        from_name = str(before.get("from_name", ""))
+        if not from_name:
+            raise HTTPException(409, "合并快照缺少原昵称，无法还原")
+        async with self.repository.session.begin():
+            restored, skipped = await self.repository.restore_player_rows(
+                from_name, rows
+            )
+        return restored, skipped

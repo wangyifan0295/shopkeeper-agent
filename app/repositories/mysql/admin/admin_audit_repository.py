@@ -57,9 +57,34 @@ class AdminAuditRepository:
         )
 
     async def write_log_now(self, **kwargs: Any) -> None:
-        """单条审计独立成事务立即落库（登录/登出等无业务事务可挂靠的场景）"""
+        """单条审计独立成事务立即落库（登录/登出等无业务事务可挂靠的场景）
+
+        若同一请求内先做过未显式收口的读取，Session 上会残留一个只含
+        SELECT 的隐式事务；复用它写入会因无人提交而随请求结束被回滚，
+        审计静默丢失。因此这里显式回滚掉只读事务后开新事务写入。
+        """
+        if self.session.in_transaction():
+            await self.session.rollback()
         async with self.session.begin():
             await self.write_log(**kwargs)
+
+    async def get_log(self, log_id: int) -> dict | None:
+        """按主键取单条审计流水（一键还原入口用）"""
+        row = (
+            (
+                await self.session.execute(
+                    text(
+                        "select id, request_id, actor, action, target_type, target_id, "
+                        "summary, before_json, after_json, ip_address, created_at "
+                        "from admin_audit_log where id = :id"
+                    ),
+                    {"id": log_id},
+                )
+            )
+            .mappings()
+            .fetchone()
+        )
+        return dict(row) if row else None
 
     async def list_logs(
         self,

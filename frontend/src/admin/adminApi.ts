@@ -12,10 +12,14 @@ import type {
   AdminMatch,
   AdminMatchPage,
   AdminSeason,
+  KnowledgeStatus,
   MatchPayload,
+  MergePreview,
+  PlayerAlias,
   PublicPlayerOption,
   PublicSeasonOption,
   SeasonPayload,
+  StagingPage,
 } from "./types";
 
 export class ApiError extends Error {
@@ -274,6 +278,134 @@ export async function refreshSystemCache(): Promise<{
   synced_values: Record<string, number>;
 }> {
   return adminFetch("POST", "/system/refresh-cache");
+}
+
+// ==================== 选手曾用名映射（二期） ====================
+
+export async function fetchPlayerAliases(keyword = ""): Promise<PlayerAlias[]> {
+  const query = keyword ? `?keyword=${encodeURIComponent(keyword)}` : "";
+  const data = await adminFetch<{ aliases: PlayerAlias[] }>(
+    "GET",
+    `/player-aliases${query}`,
+  );
+  return data.aliases;
+}
+
+export async function upsertPlayerAlias(payload: {
+  alias_name: string;
+  canonical_name: string;
+  note: string;
+}): Promise<{ refreshed_staging: number }> {
+  return adminFetch("POST", "/player-aliases", payload);
+}
+
+export async function importPlayerAliasLedger(): Promise<{
+  imported: number;
+  skipped: number;
+  refreshed_staging: number;
+}> {
+  return adminFetch("POST", "/player-aliases/import");
+}
+
+export async function deletePlayerAlias(aliasName: string): Promise<void> {
+  await adminFetch("DELETE", `/player-aliases/${encodeURIComponent(aliasName)}`);
+}
+
+// ==================== 历史选手战绩合并（二期） ====================
+
+export async function mergePreview(payload: {
+  from_name: string;
+  to_name: string;
+}): Promise<MergePreview> {
+  return adminFetch("POST", "/players/merge-preview", payload);
+}
+
+export async function mergeExecute(payload: {
+  from_name: string;
+  to_name: string;
+}): Promise<{ merged_rows: number }> {
+  return adminFetch("POST", "/players/merge", payload);
+}
+
+// ==================== 审计快照一键还原（二期） ====================
+
+export async function restoreAuditLog(
+  logId: number,
+): Promise<{ restored: boolean; action: string }> {
+  return adminFetch("POST", `/audit-logs/${logId}/restore`);
+}
+
+// ==================== 采集审核（二期） ====================
+
+export async function ingestFetch(): Promise<{
+  fetched: number;
+  skipped_existing: number;
+  staged_warnings: number;
+  pending_total: number;
+  message: string;
+}> {
+  return adminFetch("POST", "/ingest/fetch");
+}
+
+export async function fetchStaging(query: {
+  status: "pending" | "ignored";
+  warningFilter?: string;
+  page: number;
+  pageSize: number;
+}): Promise<StagingPage> {
+  const params = new URLSearchParams();
+  params.set("status", query.status);
+  if (query.warningFilter) params.set("warning_filter", query.warningFilter);
+  params.set("page", String(query.page));
+  params.set("page_size", String(query.pageSize));
+  return adminFetch("GET", `/ingest/staging?${params.toString()}`);
+}
+
+export async function assignStagingSeat(payload: {
+  match_id: string;
+  seat: number;
+  player_name: string;
+  scope: "match" | "global";
+  note: string;
+}): Promise<{ refreshed_staging: number }> {
+  return adminFetch(
+    "PATCH",
+    `/ingest/staging/${encodeURIComponent(payload.match_id)}/seat`,
+    {
+      seat: payload.seat,
+      player_name: payload.player_name,
+      scope: payload.scope,
+      note: payload.note,
+    },
+  );
+}
+
+export async function commitStaging(matchIds: string[]): Promise<{
+  committed: number;
+  failed: number;
+  detail: { match_id: string; season?: string; error?: string }[];
+}> {
+  return adminFetch("POST", "/ingest/commit", { match_ids: matchIds });
+}
+
+export async function ignoreStaging(
+  matchIds: string[],
+  ignored: boolean,
+): Promise<{ updated: number }> {
+  return adminFetch("POST", "/ingest/ignore", {
+    match_ids: matchIds,
+    ignored,
+  });
+}
+
+// ==================== 问数知识库运维（二期） ====================
+
+export async function fetchKnowledgeStatus(): Promise<KnowledgeStatus> {
+  return adminFetch("GET", "/knowledge/status");
+}
+
+export async function rebuildKnowledge(): Promise<{ message: string }> {
+  return adminFetch("POST", "/knowledge/rebuild");
 }
 
 // ==================== 复用的公开只读接口 ====================

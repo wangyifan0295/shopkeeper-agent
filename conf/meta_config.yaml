@@ -35,7 +35,7 @@ tables:
 
   - name: dim_faction
     role: dim
-    description: 阵营维度表，阵营是英雄牌的归属体系，赛前每局会全员禁用一个阵营；主公不隶属阵营。
+    description: 阵营维度表，阵营是英雄牌的归属体系，赛前每局会全员禁用一个阵营；棋手不隶属阵营。
     columns:
       - name: faction_name
         role: primary_key
@@ -51,17 +51,17 @@ tables:
 
   - name: dim_lord
     role: dim
-    description: 主公维度表，主公是玩家开局选定的棋手角色，决定本局阵容方向；目录包含全部主公，含尚未登场的。
+    description: 棋手维度表，棋手是玩家开局选定的角色，决定本局阵容方向；目录包含全部棋手，含尚未登场的。
     columns:
       - name: lord_name
         role: primary_key
-        description: 主公（棋手）名称，如阿离、镜、白歌。
+        description: 棋手名称，如阿离、镜、白歌。
         alias: [主公, 棋手, 主公名称]
         sync: true
 
       - name: is_enabled
         role: dimension
-        description: 主公是否启用，1=现役可选，0=已下架。
+        description: 棋手是否启用，1=现役可选，0=已下架。
         alias: [启用状态, 是否启用]
         sync: false
 
@@ -101,7 +101,7 @@ tables:
 
   - name: fact_match_player
     role: fact
-    description: 对局玩家明细事实表，每局每位玩家一行，记录主公选择与最终名次；吃鸡率、前三率等胜率类指标都在这张表上聚合，如需限定赛季需通过 match_id 关联 fact_match.season。
+    description: 对局玩家明细事实表，每局每位玩家一行，记录所选棋手与最终名次；吃鸡率、前三率等胜率类指标都在这张表上聚合，如需限定赛季需通过 match_id 关联 fact_match.season。
     columns:
       - name: match_id
         role: foreign_key
@@ -123,7 +123,7 @@ tables:
 
       - name: lord_name
         role: dimension
-        description: 该玩家本局选用的主公（棋手），分析棋手强度时按这一列分组。
+        description: 该玩家本局选用的棋手，分析棋手强度时按这一列分组。
         alias: [主公, 棋手, 使用主公, 所选主公]
         sync: true
 
@@ -135,7 +135,7 @@ tables:
 
 metrics:
   - name: 吃鸡率
-    description: 夺冠占比，口径为 sum(final_place=1)/count(*)，在 fact_match_player 上按主公或玩家分组计算（限定赛季时关联 fact_match.season）；样本场次少时结论不稳，建议同时返回场次。
+    description: 夺冠占比，口径为 sum(final_place=1)/count(*)，在 fact_match_player 上按棋手或玩家分组计算（限定赛季时关联 fact_match.season）；样本场次少时结论不稳，建议同时返回场次。
     relevant_columns:
       - fact_match_player.final_place
       - fact_match.season
@@ -156,7 +156,7 @@ metrics:
     alias: [场均名次, 平均排名, 名次均值]
 
   - name: 登场次数
-    description: 主公或玩家的出场场次，口径为 count(*)，在 fact_match_player 上分组统计（限定赛季时关联 fact_match.season）。
+    description: 棋手或玩家的出场场次，口径为 count(*)，在 fact_match_player 上分组统计（限定赛季时关联 fact_match.season）。
     relevant_columns:
       - fact_match_player.match_id
       - fact_match.season

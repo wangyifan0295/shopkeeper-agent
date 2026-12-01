@@ -40,6 +40,14 @@ class MetricQdrantRepository:
         if await self.client.collection_exists(self.collection_name):
             await self.client.delete_collection(self.collection_name)
 
+    async def count_points(self) -> int:
+        """集合内向量点总数，供知识库健康概览"""
+        if not await self.client.collection_exists(self.collection_name):
+            return 0
+        return int(
+            (await self.client.count(self.collection_name, exact=True)).count
+        )
+
     async def upsert(
         self,
         ids: list[str],
