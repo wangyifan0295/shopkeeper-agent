@@ -999,7 +999,10 @@ function PlayerAliasTab() {
               style={{ width: 220 }}
               placeholder="原昵称（from）"
               value={mergeFrom}
-              onChange={setMergeFrom}
+              onChange={(value) => {
+                setMergeFrom(value);
+                setPreview(null);
+              }}
               options={players.map((name) => ({ value: name }))}
               filterOption={(input, option) => (option?.value ?? "").includes(input)}
             />
@@ -1008,7 +1011,10 @@ function PlayerAliasTab() {
               style={{ width: 220 }}
               placeholder="目标标准名（to）"
               value={mergeTo}
-              onChange={setMergeTo}
+              onChange={(value) => {
+                setMergeTo(value);
+                setPreview(null);
+              }}
               options={players.map((name) => ({ value: name }))}
               filterOption={(input, option) => (option?.value ?? "").includes(input)}
             />

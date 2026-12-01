@@ -143,6 +143,7 @@ export type SeatWarning =
 /** 采集暂存对局的席位明细 */
 export type StagingSeat = {
   seat: number;
+  origin_name?: string;
   player_name: string;
   lord_name: string;
   final_place: number;

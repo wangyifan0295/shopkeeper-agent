@@ -78,10 +78,16 @@ const TARGET_TYPE_LABELS: Record<string, string> = {
   player: "选手",
   ingest: "采集审核",
   cache: "系统缓存",
+  knowledge: "问数知识库",
 };
 
 /** 支持一键还原的动作类型（与后端 RESTORABLE_ACTIONS 保持一致） */
-const RESTORABLE_ACTIONS = new Set(["match.delete", "match.update", "player.merge"]);
+const RESTORABLE_ACTIONS = new Set([
+  "match.delete",
+  "match.update",
+  "match.restore",
+  "player.merge",
+]);
 
 /** 兼容早期历史审计记录中的旧称谓，展示时统一规整为「棋手」 */
 function normalizeLegacySummary(summary: string): string {

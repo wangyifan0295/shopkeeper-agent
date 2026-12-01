@@ -261,7 +261,10 @@ export function IngestAdminPage() {
               <Button
                 icon={<ThunderboltOutlined />}
                 loading={committing}
-                disabled={selected.size === 0 && stats.pending === 0}
+                disabled={
+                  selected.size === 0 &&
+                  stats.pending - stats.pending_warning <= 0
+                }
                 onClick={() =>
                   selected.size > 0
                     ? void handleCommit([...selected])
@@ -517,8 +520,9 @@ function AssignPopover({
       message.warning("请输入选手昵称");
       return;
     }
-    if (cleaned === seat.player_name && scope === "global") {
-      message.warning("名字未变化，无需写入全局映射");
+    const origin = (seat.origin_name ?? seat.assigned_from ?? seat.player_name).trim();
+    if (cleaned === origin && scope === "global") {
+      message.warning("原始昵称与标准名相同，改回原名请使用「仅本场」指认");
       return;
     }
     setSaving(true);
