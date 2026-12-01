@@ -120,14 +120,14 @@ export async function adminLogout(): Promise<void> {
   }
 }
 
-/** 启动会话自检：已登录则刷新 csrf_token 并返回 true */
-export async function adminCheckSession(): Promise<boolean> {
+/** 启动会话自检：已登录则刷新 csrf_token 并返回管理员用户名，未登录返回 null */
+export async function adminCheckSession(): Promise<string | null> {
   try {
     const me = await adminFetch<{ username: string; csrf_token: string }>("GET", "/auth/me");
     setCsrfToken(me.csrf_token);
-    return true;
+    return me.username;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -288,7 +288,7 @@ export async function fetchPublicSeasons(): Promise<{
   return resp.json();
 }
 
-/** 公开选人字典（season=all）：历史选手自动补全与主公下拉复用 */
+/** 公开选人字典（season=all）：历史选手自动补全与棋手下拉复用 */
 export async function fetchPublicPlayerOptions(): Promise<string[]> {
   const resp = await fetch("/api/predict/options?season=all", {
     credentials: "include",

@@ -15,7 +15,7 @@ export type AdminSeason = {
   match_count: number;
 };
 
-/** 管理端主公维表行（GET /api/admin/lords） */
+/** 管理端棋手维表行（GET /api/admin/lords） */
 export type AdminLord = {
   lord_name: string;
   is_enabled: number;

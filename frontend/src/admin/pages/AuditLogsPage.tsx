@@ -1,13 +1,19 @@
 /**
  * 审计日志页
- * 分页展示全部管理操作流水：时间、动作、摘要、目标对象、操作者、IP 与 request_id。
+ * 分页展示全部管理操作流水：时间、中文动作标签、摘要、目标对象、操作者、IP 与 request_id。
  * 点击「详情」弹出抽屉并排对比 before_json / after_json 完整快照，
  * 误删或误改的数据可据此核查还原。
  */
-import { FileSearchOutlined } from "@ant-design/icons";
+import {
+  ClearOutlined,
+  FileSearchOutlined,
+  ReloadOutlined,
+  SearchOutlined,
+} from "@ant-design/icons";
 import {
   App as AntdApp,
   Button,
+  Card,
   Col,
   Drawer,
   Input,
@@ -16,6 +22,7 @@ import {
   Space,
   Table,
   Tag,
+  Tooltip,
   Typography,
 } from "antd";
 import { useCallback, useEffect, useState } from "react";
@@ -24,34 +31,46 @@ import type { AdminAuditLog } from "../types";
 
 const { Text } = Typography;
 
-/** 动作编码 -> 展示配色 */
-const ACTION_COLORS: Record<string, string> = {
-  "auth.login": "green",
-  "auth.login_failed": "orange",
-  "auth.logout": "default",
-  "season.create": "blue",
-  "season.update": "geekblue",
-  "season.set_current": "purple",
-  "season.delete": "red",
-  "lord.create": "blue",
-  "lord.enable": "green",
-  "lord.disable": "orange",
-  "lord.delete": "red",
-  "faction.create": "blue",
-  "faction.enable": "green",
-  "faction.disable": "orange",
-  "faction.delete": "red",
-  "match.create": "blue",
-  "match.update": "geekblue",
-  "match.delete": "red",
-  "cache.refresh": "purple",
+/** 动作编码 -> 中文标签与配色映射 */
+const ACTION_META: Record<string, { label: string; color: string }> = {
+  "auth.login": { label: "管理员登录", color: "green" },
+  "auth.login_failed": { label: "登录失败拦截", color: "orange" },
+  "auth.logout": { label: "安全退出", color: "default" },
+  "season.create": { label: "新增赛季", color: "blue" },
+  "season.update": { label: "编辑赛季", color: "geekblue" },
+  "season.set_current": { label: "切换当前赛季", color: "purple" },
+  "season.delete": { label: "删除赛季", color: "red" },
+  "lord.create": { label: "新增棋手", color: "blue" },
+  "lord.enable": { label: "上架棋手", color: "green" },
+  "lord.disable": { label: "下架棋手", color: "orange" },
+  "lord.delete": { label: "删除棋手", color: "red" },
+  "faction.create": { label: "新增阵营", color: "blue" },
+  "faction.enable": { label: "上架阵营", color: "green" },
+  "faction.disable": { label: "下架阵营", color: "orange" },
+  "faction.delete": { label: "删除阵营", color: "red" },
+  "match.create": { label: "新增对局", color: "blue" },
+  "match.update": { label: "编辑对局", color: "geekblue" },
+  "match.delete": { label: "删除对局", color: "red" },
+  "cache.refresh": { label: "刷新缓存与索引", color: "purple" },
 };
 
-const TARGET_TYPES = ["auth", "season", "lord", "faction", "match", "cache"];
+const TARGET_TYPE_LABELS: Record<string, string> = {
+  auth: "登录认证",
+  season: "赛季维表",
+  lord: "棋手目录",
+  faction: "禁用阵营",
+  match: "比赛对局",
+  cache: "系统缓存",
+};
+
+/** 兼容早期历史审计记录中的旧称谓，展示时统一规整为「棋手」 */
+function normalizeLegacySummary(summary: string): string {
+  return summary.replace(/主公/g, "棋手");
+}
 
 /** JSON 快照安全格式化：解析失败原样展示 */
 function prettySnapshot(raw: string | null): string {
-  if (!raw) return "—";
+  if (!raw) return "（无）";
   try {
     return JSON.stringify(JSON.parse(raw), null, 2);
   } catch {
@@ -67,8 +86,13 @@ export function AuditLogsPage() {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
   const [loading, setLoading] = useState(false);
-  const [filterAction, setFilterAction] = useState<string | undefined>(undefined);
-  const [filterTarget, setFilterTarget] = useState<string | undefined>(undefined);
+  const [filterAction, setFilterAction] = useState<string | undefined>(
+    undefined,
+  );
+  const [filterTarget, setFilterTarget] = useState<string | undefined>(
+    undefined,
+  );
+  const [keywordInput, setKeywordInput] = useState("");
   const [keyword, setKeyword] = useState("");
   const [detail, setDetail] = useState<AdminAuditLog | null>(null);
 
@@ -85,7 +109,9 @@ export function AuditLogsPage() {
       setRows(data.rows);
       setTotal(data.total);
     } catch (error) {
-      message.error(error instanceof Error ? error.message : "审计流水加载失败");
+      message.error(
+        error instanceof Error ? error.message : "审计流水加载失败",
+      );
     } finally {
       setLoading(false);
     }
@@ -95,154 +121,245 @@ export function AuditLogsPage() {
     void load();
   }, [load]);
 
-  // 动作清单只拉一次
   useEffect(() => {
     fetchAuditActions()
       .then(setActions)
       .catch(() => undefined);
   }, []);
 
+  const hasFilters = Boolean(filterAction || filterTarget || keyword);
+
+  const resetFilters = () => {
+    setFilterAction(undefined);
+    setFilterTarget(undefined);
+    setKeywordInput("");
+    setKeyword("");
+    setPage(1);
+  };
+
+  const actionOptions = Array.from(
+    new Set([...Object.keys(ACTION_META), ...actions]),
+  ).map((code) => ({
+    value: code,
+    label: ACTION_META[code]
+      ? `${ACTION_META[code].label}（${code}）`
+      : code,
+  }));
+
   return (
     <Space direction="vertical" size={16} style={{ width: "100%" }}>
-      <Space wrap>
-        <Select
-          style={{ width: 200 }}
-          placeholder="全部动作"
-          allowClear
-          showSearch
-          value={filterAction}
-          onChange={(value) => {
-            setFilterAction(value);
-            setPage(1);
-          }}
-          options={actions.map((action) => ({ value: action, label: action }))}
-        />
-        <Select
-          style={{ width: 150 }}
-          placeholder="全部对象类型"
-          allowClear
-          value={filterTarget}
-          onChange={(value) => {
-            setFilterTarget(value);
-            setPage(1);
-          }}
-          options={TARGET_TYPES.map((type) => ({ value: type, label: type }))}
-        />
-        <Input.Search
-          style={{ width: 260 }}
-          placeholder="搜索摘要 / 目标关键词"
-          allowClear
-          onSearch={(value) => {
-            setKeyword(value.trim());
-            setPage(1);
-          }}
-        />
-      </Space>
-
-      <Table<AdminAuditLog>
-        rowKey="id"
-        size="middle"
-        loading={loading}
-        dataSource={rows}
-        pagination={{
-          current: page,
-          pageSize,
-          total,
-          showSizeChanger: true,
-          showTotal: (t) => `共 ${t} 条`,
-          onChange: (nextPage, nextSize) => {
-            setPage(nextPage);
-            setPageSize(nextSize);
-          },
-        }}
-        columns={[
-          {
-            title: "时间",
-            dataIndex: "created_at",
-            width: 170,
-            render: (value: string) => value.replace("T", " ").slice(0, 19),
-          },
-          {
-            title: "动作",
-            dataIndex: "action",
-            width: 170,
-            render: (action: string) => (
-              <Tag color={ACTION_COLORS[action] ?? "default"}>{action}</Tag>
-            ),
-          },
-          { title: "操作摘要", dataIndex: "summary", ellipsis: true },
-          {
-            title: "目标对象",
-            key: "target",
-            width: 150,
-            render: (_: unknown, record: AdminAuditLog) => (
-              <Text>
-                {record.target_type}
-                {record.target_id ? ` · ${record.target_id}` : ""}
-              </Text>
-            ),
-          },
-          { title: "操作者", dataIndex: "actor", width: 100 },
-          { title: "IP", dataIndex: "ip_address", width: 120 },
-          {
-            title: "操作",
-            key: "actions",
-            width: 90,
-            render: (_: unknown, record: AdminAuditLog) => (
-              <Button
-                type="link"
-                size="small"
-                icon={<FileSearchOutlined />}
-                onClick={() => setDetail(record)}
-              >
-                详情
+      <Card size="small" styles={{ body: { padding: "14px 16px" } }}>
+        <Row gutter={[12, 12]} align="middle">
+          <Col>
+            <Select
+              style={{ width: 220 }}
+              placeholder="全部操作动作"
+              allowClear
+              showSearch
+              optionFilterProp="label"
+              value={filterAction}
+              onChange={(value) => {
+                setFilterAction(value);
+                setPage(1);
+              }}
+              options={actionOptions}
+            />
+          </Col>
+          <Col>
+            <Select
+              style={{ width: 150 }}
+              placeholder="全部对象类型"
+              allowClear
+              value={filterTarget}
+              onChange={(value) => {
+                setFilterTarget(value);
+                setPage(1);
+              }}
+              options={Object.entries(TARGET_TYPE_LABELS).map(
+                ([value, label]) => ({
+                  value,
+                  label,
+                }),
+              )}
+            />
+          </Col>
+          <Col flex="auto" style={{ minWidth: 220 }}>
+            <Input.Search
+              placeholder="搜索操作摘要 / 目标编号"
+              prefix={<SearchOutlined style={{ color: "#94a3b8" }} />}
+              value={keywordInput}
+              onChange={(event) => {
+                const next = event.target.value;
+                setKeywordInput(next);
+                if (!next) {
+                  setKeyword("");
+                  setPage(1);
+                }
+              }}
+              allowClear
+              onSearch={(value) => {
+                setKeyword(value.trim());
+                setPage(1);
+              }}
+            />
+          </Col>
+          {hasFilters && (
+            <Col>
+              <Button icon={<ClearOutlined />} onClick={resetFilters}>
+                重置
               </Button>
-            ),
-          },
-        ]}
-      />
+            </Col>
+          )}
+          <Col>
+            <Button
+              icon={<ReloadOutlined />}
+              loading={loading}
+              onClick={() => void load()}
+            >
+              刷新日志
+            </Button>
+          </Col>
+        </Row>
+      </Card>
+
+      <Card styles={{ body: { padding: 0 } }}>
+        <Table<AdminAuditLog>
+          rowKey="id"
+          size="middle"
+          loading={loading}
+          dataSource={rows}
+          scroll={{ x: 920 }}
+          pagination={{
+            current: page,
+            pageSize,
+            total,
+            showSizeChanger: true,
+            showTotal: (t) => `共 ${t} 条记录`,
+            style: { padding: "0 16px" },
+            onChange: (nextPage, nextSize) => {
+              setPage(nextPage);
+              setPageSize(nextSize);
+            },
+          }}
+          columns={[
+            {
+              title: "操作时间",
+              dataIndex: "created_at",
+              width: 175,
+              render: (value: string) => value.replace("T", " ").slice(0, 19),
+            },
+            {
+              title: "操作类型",
+              dataIndex: "action",
+              width: 155,
+              render: (action: string) => {
+                const meta = ACTION_META[action];
+                return (
+                  <Tooltip title={action}>
+                    <Tag color={meta?.color ?? "default"}>
+                      {meta?.label ?? action}
+                    </Tag>
+                  </Tooltip>
+                );
+              },
+            },
+            {
+              title: "操作摘要",
+              dataIndex: "summary",
+              ellipsis: true,
+              render: (summary: string) => normalizeLegacySummary(summary),
+            },
+            {
+              title: "目标对象",
+              key: "target",
+              width: 180,
+              render: (_: unknown, record: AdminAuditLog) => (
+                <Text>
+                  <Text type="secondary">
+                    {TARGET_TYPE_LABELS[record.target_type] ??
+                      record.target_type}
+                  </Text>
+                  {record.target_id ? ` · ${record.target_id}` : ""}
+                </Text>
+              ),
+            },
+            { title: "管理员", dataIndex: "actor", width: 100 },
+            { title: "来源 IP", dataIndex: "ip_address", width: 130 },
+            {
+              title: "快照",
+              key: "actions",
+              width: 95,
+              fixed: "right" as const,
+              render: (_: unknown, record: AdminAuditLog) => (
+                <Button
+                  type="link"
+                  size="small"
+                  icon={<FileSearchOutlined />}
+                  onClick={() => setDetail(record)}
+                >
+                  详情
+                </Button>
+              ),
+            },
+          ]}
+        />
+      </Card>
 
       <Drawer
-        title={detail ? `审计详情 #${detail.id} · ${detail.action}` : "审计详情"}
-        width={860}
+        title={
+          detail
+            ? `审计详情 #${detail.id} · ${ACTION_META[detail.action]?.label ?? detail.action}`
+            : "审计详情"
+        }
+        width={880}
         open={detail !== null}
         onClose={() => setDetail(null)}
       >
         {detail && (
           <Space direction="vertical" size={16} style={{ width: "100%" }}>
-            <Text type="secondary">
-              request_id：{detail.request_id} ｜ 操作者：{detail.actor} ｜ IP：
-              {detail.ip_address}
-            </Text>
-            <Text>{detail.summary}</Text>
+            <Card size="small" style={{ background: "#f8fafc" }}>
+              <Space direction="vertical" size={4}>
+                <Text strong>{normalizeLegacySummary(detail.summary)}</Text>
+                <Text type="secondary" style={{ fontSize: 12 }}>
+                  时间：{detail.created_at.replace("T", " ").slice(0, 19)} ｜
+                  管理员：{detail.actor} ｜ IP：{detail.ip_address || "—"} ｜
+                  请求追踪 ID：{detail.request_id}
+                </Text>
+              </Space>
+            </Card>
+
             <Row gutter={16}>
               <Col span={12}>
-                <Text strong>变更前快照</Text>
+                <Text strong>变更前快照（before_json）</Text>
                 <pre
                   style={{
-                    background: "#fafafa",
-                    border: "1px solid #f0f0f0",
-                    borderRadius: 6,
-                    padding: 12,
-                    maxHeight: 480,
+                    background: "#0f172a",
+                    color: "#e2e8f0",
+                    borderRadius: 8,
+                    padding: 14,
+                    marginTop: 8,
+                    maxHeight: 520,
                     overflow: "auto",
                     fontSize: 12,
+                    lineHeight: 1.5,
                   }}
                 >
                   {prettySnapshot(detail.before_json)}
                 </pre>
               </Col>
               <Col span={12}>
-                <Text strong>变更后快照</Text>
+                <Text strong>变更后快照（after_json）</Text>
                 <pre
                   style={{
-                    background: "#fafafa",
-                    border: "1px solid #f0f0f0",
-                    borderRadius: 6,
-                    padding: 12,
-                    maxHeight: 480,
+                    background: "#0f172a",
+                    color: "#e2e8f0",
+                    borderRadius: 8,
+                    padding: 14,
+                    marginTop: 8,
+                    maxHeight: 520,
                     overflow: "auto",
                     fontSize: 12,
+                    lineHeight: 1.5,
                   }}
                 >
                   {prettySnapshot(detail.after_json)}
