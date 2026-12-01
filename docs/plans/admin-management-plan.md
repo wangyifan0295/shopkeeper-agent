@@ -258,7 +258,7 @@ shopkeeper-agent/
 ├── docker/
 │   ├── docker-compose.yaml                       # [修改] 存储与中间件端口收敛绑定至 127.0.0.1
 │   └── mysql/
-│       └── admin_security.sql                    # [新增] 容器首次启动初始化 admin 库与最小权限双账号
+│       └── z_admin_security.sh                  # [新增] 容器首次启动建表后初始化 admin 库与最小权限双账号
 ├── app/
 │   ├── api/
 │   │   ├── admin_dependencies.py                 # [新增] 管理端专用 Session、JWT+CSRF 守卫、审计服务依赖

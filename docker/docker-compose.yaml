@@ -3,13 +3,12 @@ services:
     image: mysql:8.0
     container_name: mysql
     restart: unless-stopped
+    env_file:
+      - ../.env
     environment:
       MYSQL_ROOT_PASSWORD: dili123
       MYSQL_USER: didilili
       MYSQL_PASSWORD: dili123
-      # 管理端最小权限双账号口令：首次启动时由 admin_security.sh 使用
-      MYSQL_DW_READONLY_PASSWORD: ${MYSQL_DW_READONLY_PASSWORD:?请在 .env 中设置 MYSQL_DW_READONLY_PASSWORD}
-      MYSQL_ADMIN_RW_PASSWORD: ${MYSQL_ADMIN_RW_PASSWORD:?请在 .env 中设置 MYSQL_ADMIN_RW_PASSWORD}
     ports:
       - "127.0.0.1:3306:3306"
     volumes:

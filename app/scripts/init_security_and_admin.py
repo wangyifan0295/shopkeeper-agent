@@ -15,6 +15,7 @@
 root 口令通过环境变量 INIT_MYSQL_ROOT_PASSWORD 提供，未提供时交互式隐藏输入。
 """
 
+import argparse
 import asyncio
 import getpass
 import os
@@ -22,6 +23,7 @@ import sys
 
 from sqlalchemy import text
 from sqlalchemy.engine import URL
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.conf.app_config import app_config
@@ -46,16 +48,20 @@ def _require_env_password(name: str) -> str:
     return value
 
 
-def _require_root_password() -> str:
-    """读取 root 口令：优先环境变量，否则交互式隐藏输入"""
+def _require_root_password(cli_password: str | None = None) -> str:
+    """读取 root 口令：命令行参数 > 环境变量 > 交互式隐藏输入"""
+    if cli_password and cli_password.strip():
+        return cli_password.strip()
     value = os.environ.get("INIT_MYSQL_ROOT_PASSWORD", "").strip()
     if value:
         return value
-    print("请输入 MySQL root 口令（输入内容已隐藏）：")
+    print(
+        "请输入 MySQL 容器当前的 root 口令（默认未改过则为 dili123，输入内容已隐藏）："
+    )
     return getpass.getpass("root password: ")
 
 
-# 与 docker/mysql/admin_security.sh 保持完全一致的审计表结构
+# 与 docker/mysql/z_admin_security.sh 保持完全一致的审计表结构
 AUDIT_TABLE_DDL = """
 CREATE TABLE IF NOT EXISTS admin.admin_audit_log (
     id             BIGINT AUTO_INCREMENT PRIMARY KEY COMMENT '审计流水主键',
@@ -85,10 +91,11 @@ async def _grant_exists(conn, user: str, pattern: str) -> bool:
     return False
 
 
-async def main() -> None:
+async def main(cli_root_password: str | None = None) -> None:
     dw_host = app_config.db_dw.host
     dw_port = app_config.db_dw.port
-    root_password = _require_root_password()
+    root_password = _require_root_password(cli_root_password)
+    db_meta_password = _require_env_password("DB_META_PASSWORD")
     dw_readonly_password = _require_env_password("DW_READONLY_PASSWORD")
     admin_rw_password = _require_env_password("ADMIN_RW_PASSWORD")
 
@@ -105,64 +112,92 @@ async def main() -> None:
         )
     )
 
-    async with engine.connect() as conn:
-        # ---- 1) 管理端独立审计库与审计表（幂等） ----
-        await conn.execute(
-            text(
-                "CREATE DATABASE IF NOT EXISTS admin "
-                "DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci"
-            )
-        )
-        await conn.execute(text(AUDIT_TABLE_DDL))
-
-        # ---- 2) 最小权限只读账号 dw_readonly ----
-        await conn.execute(
-            text(
-                "CREATE USER IF NOT EXISTS 'dw_readonly'@'%' "
-                f"IDENTIFIED BY '{_esc(dw_readonly_password)}'"
-            )
-        )
-        # 幂等更新口令：.env 改口令后重跑脚本即可生效
-        await conn.execute(
-            text(
-                "ALTER USER 'dw_readonly'@'%' "
-                f"IDENTIFIED BY '{_esc(dw_readonly_password)}'"
-            )
-        )
-        for table in (
-            "dim_season",
-            "dim_faction",
-            "dim_lord",
-            "fact_match",
-            "fact_match_player",
-        ):
-            await conn.execute(text(f"GRANT SELECT ON dw.{table} TO 'dw_readonly'@'%'"))
-
-        # ---- 3) 管理端读写账号 admin_rw ----
-        await conn.execute(
-            text(
-                "CREATE USER IF NOT EXISTS 'admin_rw'@'%' "
-                f"IDENTIFIED BY '{_esc(admin_rw_password)}'"
-            )
-        )
-        await conn.execute(
-            text(
-                "ALTER USER 'admin_rw'@'%' "
-                f"IDENTIFIED BY '{_esc(admin_rw_password)}'"
-            )
-        )
-        for database in ("dw", "admin", "meta"):
+    try:
+        async with engine.connect() as conn:
+            # ---- 1) 管理端独立审计库与审计表（幂等） ----
             await conn.execute(
-                text(f"GRANT ALL PRIVILEGES ON {database}.* TO 'admin_rw'@'%'")
+                text(
+                    "CREATE DATABASE IF NOT EXISTS admin "
+                    "DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci"
+                )
             )
+            await conn.execute(text(AUDIT_TABLE_DDL))
 
-        # ---- 4) 收敛旧账号 didilili 在 dw 库的残留权限（保留 meta 库） ----
-        if await _grant_exists(conn, "'didilili'@'%'", "ON `dw`.*"):
-            await conn.execute(text("REVOKE ALL PRIVILEGES ON dw.* FROM 'didilili'@'%'"))
-            print("已收敛 didilili 在 dw 库的全部权限（meta 库保持不变）")
+            # ---- 2) 最小权限只读账号 dw_readonly ----
+            await conn.execute(
+                text(
+                    "CREATE USER IF NOT EXISTS 'dw_readonly'@'%' "
+                    f"IDENTIFIED BY '{_esc(dw_readonly_password)}'"
+                )
+            )
+            # 幂等更新口令：.env 改口令后重跑脚本即可生效
+            await conn.execute(
+                text(
+                    "ALTER USER 'dw_readonly'@'%' "
+                    f"IDENTIFIED BY '{_esc(dw_readonly_password)}'"
+                )
+            )
+            for table in (
+                "dim_season",
+                "dim_faction",
+                "dim_lord",
+                "fact_match",
+                "fact_match_player",
+            ):
+                await conn.execute(
+                    text(f"GRANT SELECT ON dw.{table} TO 'dw_readonly'@'%'")
+                )
 
-        await conn.execute(text("FLUSH PRIVILEGES"))
-        await conn.commit()
+            # ---- 3) 管理端读写账号 admin_rw ----
+            await conn.execute(
+                text(
+                    "CREATE USER IF NOT EXISTS 'admin_rw'@'%' "
+                    f"IDENTIFIED BY '{_esc(admin_rw_password)}'"
+                )
+            )
+            await conn.execute(
+                text(
+                    "ALTER USER 'admin_rw'@'%' "
+                    f"IDENTIFIED BY '{_esc(admin_rw_password)}'"
+                )
+            )
+            for database in ("dw", "admin", "meta"):
+                await conn.execute(
+                    text(f"GRANT ALL PRIVILEGES ON {database}.* TO 'admin_rw'@'%'")
+                )
+
+            # ---- 4) 同步 didilili 的 meta 库口令并收敛其在 dw 库的残留权限 ----
+            await conn.execute(
+                text(
+                    "CREATE USER IF NOT EXISTS 'didilili'@'%' "
+                    f"IDENTIFIED BY '{_esc(db_meta_password)}'"
+                )
+            )
+            await conn.execute(
+                text(
+                    "ALTER USER 'didilili'@'%' "
+                    f"IDENTIFIED BY '{_esc(db_meta_password)}'"
+                )
+            )
+            await conn.execute(text("GRANT ALL PRIVILEGES ON meta.* TO 'didilili'@'%'"))
+            if await _grant_exists(conn, "'didilili'@'%'", "ON `dw`.*"):
+                await conn.execute(
+                    text("REVOKE ALL PRIVILEGES ON dw.* FROM 'didilili'@'%'")
+                )
+                print("已收敛 didilili 在 dw 库的全部权限（meta 库口令已同步）")
+
+            await conn.execute(text("FLUSH PRIVILEGES"))
+            await conn.commit()
+    except OperationalError as exc:
+        await engine.dispose()
+        print(
+            "\n[连接失败] MySQL 拒绝了 root 登录："
+            f"{exc.orig}\n"
+            "请确认：\n"
+            "1. 修改 .env 并不会自动改变已运行容器的 root 密码，若未进数据库改过 root，默认仍为 dili123；\n"
+            "2. 若你在数据库工具里改过 root 密码，可能只改了 'root'@'localhost' 而未改宿主机网桥对应的 'root'@'%'。"
+        )
+        sys.exit(1)
 
     await engine.dispose()
 
@@ -203,4 +238,7 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    parser = argparse.ArgumentParser(description="存量 MySQL 环境一键安全加固")
+    parser.add_argument("--root-password", help="可选：显式传入 MySQL root 口令")
+    args = parser.parse_args()
+    asyncio.run(main(args.root_password))
