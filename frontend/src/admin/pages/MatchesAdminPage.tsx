@@ -623,12 +623,27 @@ export function MatchesAdminPage() {
   );
 }
 
-/** 选手自动补全：从历史选手字典里按输入实时过滤 */
-function PlayerAutoComplete({ options }: { options: string[] }) {
+/** 选手自动补全：透传 Form.Item 注入的 value / onChange，从历史选手字典按输入实时过滤 */
+function PlayerAutoComplete({
+  options,
+  value,
+  onChange,
+}: {
+  options: string[];
+  value?: string;
+  onChange?: (value: string) => void;
+}) {
+  const autoOptions = useMemo(
+    () => options.map((name) => ({ value: name })),
+    [options],
+  );
   return (
     <AutoComplete
       style={{ width: "100%" }}
-      options={options.map((name) => ({ value: name }))}
+      placeholder="选手昵称"
+      value={value}
+      onChange={onChange}
+      options={autoOptions}
       filterOption={(input, option) => (option?.value ?? "").includes(input)}
     />
   );
