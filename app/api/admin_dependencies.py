@@ -151,9 +151,6 @@ async def get_admin_ingest_service(
     ingest_repository: Annotated[
         AdminIngestRepository, Depends(get_admin_ingest_repository)
     ],
-    alias_repository: Annotated[
-        AdminAliasRepository, Depends(get_admin_alias_repository)
-    ],
     audit_repository: Annotated[
         AdminAuditRepository, Depends(get_admin_audit_repository)
     ],
@@ -162,11 +159,10 @@ async def get_admin_ingest_service(
         Depends(_public_value_es_repository),
     ],
 ) -> AdminIngestService:
-    """组装采集审核流水线（拉取 + 消歧 + 暂存 + 批量入库）"""
+    """组装采集审核流水线（拉取 + 警告标记 + 暂存 + 批量入库）"""
     return AdminIngestService(
         dw_repository,
         ingest_repository,
-        alias_repository,
         audit_repository,
         value_es_repository,
     )

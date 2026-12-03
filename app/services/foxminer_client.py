@@ -6,8 +6,8 @@ foxminer 外部接口客户端
   前端传入的 URL，杜绝 SSRF；
 - 单请求 15 秒超时，响应体超过上限直接拒绝，防异常返回拖垮进程；
 - 相邻请求间隔 0.15 秒频控，避免打满外部接口触发封禁。
-数据消歧（identity 归一 / 同名档案对账）的纯逻辑与命令行脚本保持一致，
-但按增量场景只对差集场次做档案对账，控制外部请求量。
+采集只拉差集场次并保留原始昵称（名字归属交给审核台人工辨别），
+build_name_index 仅用于标记同名多人 / 查无此人警告。
 """
 
 import asyncio
@@ -15,8 +15,6 @@ import json
 from typing import Any
 
 import httpx
-
-from app.core.log import logger
 
 # 严格白名单：外部采集唯一允许的数据源
 BASE_URL = "https://foxminer.icu/api/history"
@@ -108,80 +106,18 @@ class FoxminerClient:
         return payload
 
     async def fetch_players(self) -> list[dict]:
-        """万象大赛模式的选手 identity 目录（含曾用名，消歧第一层依据）"""
+        """万象大赛模式的选手 identity 目录（含曾用名，同名警告判定依据）"""
         return await self._paged_get("players", {"mode": MODE})
-
-    async def fetch_player_profile(self, name: str) -> dict:
-        """单个选手档案（matches 列出其每场用名，供同名冲突逐场对账）"""
-        profile = await self._get_json("player", {"name": name})
-        return profile if isinstance(profile, dict) else {}
 
 
 def build_name_index(players: list[dict]) -> dict[str, list[dict]]:
     """名字 -> 使用过该名字（当前或曾用）的 identity 列表
 
-    与命令行脚本 fetch_foxminer_matches.build_name_index 保持同一语义：
-    单归属的名字可直接归一到其当前名，多归属的是同名冲突需对账。
+    供采集侧只做归属核对：多归属的名字标「同名多人」警告、查无此人的
+    标「无档案」警告，采集本身不改写任何名字。
     """
     index: dict[str, list[dict]] = {}
     for player in players:
         for name in [player["name"], *player.get("old_names", [])]:
             index.setdefault(name, []).append(player)
     return index
-
-
-async def resolve_conflicts_for_matches(
-    client: FoxminerClient,
-    name_index: dict[str, list[dict]],
-    match_keys: list[str],
-    pending_names: set[str],
-) -> tuple[dict[tuple[str, str], str], list[str]]:
-    """
-    同名冲突逐场对账（增量版，只对差集场次涉及的冲突名做）。
-
-    与脚本 resolve_ambiguous_names 同一逻辑：冲突名若只是某人曾用名，
-    则拉其档案把 (场次, 名字) 唯一归属到人；档案只认名字，名字对应
-    多个 identity 时返回空，因此依次尝试本人用过的每个唯一归属名并
-    校验返回 identity 确实是本人，防止张冠李戴。
-    返回 (overrides, 无法对账的名字列表)。
-    """
-    overrides: dict[tuple[str, str], str] = {}
-    unqueryable: list[str] = []
-    profile_cache: dict[str, dict] = {}
-
-    key_set = set(match_keys)
-    # 只处理差集场次里真正出现的冲突名
-    conflict_names = {
-        name
-        for name in pending_names
-        if len(name_index.get(name, [])) > 1
-        and any(owner["name"] != name for owner in name_index[name])
-    }
-
-    for name in sorted(conflict_names):
-        for owner in name_index[name]:
-            if owner["name"] == name:
-                continue
-            profile = None
-            for candidate in [owner["name"], *owner.get("old_names", [])]:
-                if len(name_index.get(candidate, [])) != 1:
-                    continue
-                if candidate not in profile_cache:
-                    try:
-                        profile_cache[candidate] = await client.fetch_player_profile(
-                            candidate
-                        )
-                    except FoxminerClientError as exc:
-                        logger.warning(f"拉取选手档案失败 {candidate}: {exc}")
-                        continue
-                if profile_cache[candidate].get("identity") == owner["identity"]:
-                    profile = profile_cache[candidate]
-                    break
-            if profile is None:
-                unqueryable.append(owner["name"])
-                continue
-            for entry in profile.get("matches", []):
-                if entry["name"] == name and entry["match_key"] in key_set:
-                    overrides[(entry["match_key"], name)] = owner["name"]
-
-    return overrides, sorted(set(unqueryable))

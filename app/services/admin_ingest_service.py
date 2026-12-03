@@ -3,10 +3,12 @@
 
 把原本「终端跑脚本 + 文本核对 + 全量导库」的三步命令行流程收拢成
 管理后台内的可视化流水线：
-1. fetch：从 foxminer 增量拉取未入库新场次，执行三层名字消歧
-   （identity 归一 -> 全局曾用名映射 -> 待人工指认），校验引用完整性
-   后写入 admin.ingest_staging_match 待审暂存表；
-2. 指认：单场座位借号指认（仅本场）或写入全局曾用名映射并联动刷新；
+1. fetch：从 foxminer 增量拉取未入库新场次。座位一律保留站点原始昵称，
+   不做任何自动归一（曾用名 / 映射改写均不预执行），只标记警告
+   （同名多人 / 无档案 / 库外新选手 / 维表缺失 / 无赛季窗口），
+   校验引用完整性后写入 admin.ingest_staging_match 待审暂存表；
+2. 指认：单场座位借号指认（仅对当前座位生效）；全局曾用名映射统一在
+   「维表配置-选手映射」页维护，映射变更会联动刷新待审队列；
 3. commit：勾选场次在单事务内写入 dw 并清理暂存、刷新预测缓存与 ES；
 4. ignore：废局跳过，下次拉取不再重复弹出。
 
@@ -23,7 +25,6 @@ from fastapi import BackgroundTasks, HTTPException
 from app.core.context import request_id_ctx_var
 from app.core.log import logger
 from app.repositories.es.value_es_repository import ValueESRepository
-from app.repositories.mysql.admin.admin_alias_repository import AdminAliasRepository
 from app.repositories.mysql.admin.admin_audit_repository import AdminAuditRepository
 from app.repositories.mysql.admin.admin_ingest_repository import (
     NAME_RESOLUTION_WARNINGS,
@@ -39,12 +40,7 @@ from app.services.admin_dw_service import (
     schedule_es_sync,
     validate_match_refs,
 )
-from app.services.foxminer_client import (
-    FoxminerClient,
-    FoxminerClientError,
-    build_name_index,
-    resolve_conflicts_for_matches,
-)
+from app.services.foxminer_client import FoxminerClient, FoxminerClientError, build_name_index
 from app.services.winrate_predict_service import winrate_predict_service
 
 # 外部字段安全上限：与 dw.fact_match / fact_match_player 列宽严格一致
@@ -61,7 +57,6 @@ class IngestStats:
     fetched: int = 0
     skipped_existing: int = 0
     warnings: int = 0
-    unqueryable: list[str] | None = None
 
 
 def _clean(value: Any, max_length: int) -> str:
@@ -87,13 +82,11 @@ class AdminIngestService:
         self,
         dw_repository: DWAdminRepository,
         ingest_repository: AdminIngestRepository,
-        alias_repository: AdminAliasRepository,
         audit_repository: AdminAuditRepository,
         value_es_repository: ValueESRepository,
     ):
         self.repository = dw_repository
         self.ingest_repository = ingest_repository
-        self.alias_repository = alias_repository
         self.audit_repository = audit_repository
         self.value_es_repository = value_es_repository
         # 互斥锁挂类属性而非实例：服务依赖按请求级仓储装配（每请求新实例），
@@ -201,12 +194,9 @@ class AdminIngestService:
                 ),
             }
 
-        # ---- 2) 消歧依据：identity 目录 + 全局曾用名映射 ----
+        # ---- 2) 警告判定依据：identity 目录 + dw 已知名单（不做任何名字改写） ----
         players = await client.fetch_players()
         name_index = build_name_index(players)
-        # 同理：admin Session 上先读后写的组合必须显式收口隐式事务
-        async with self.alias_repository.session.begin():
-            alias_map = await self.alias_repository.load_alias_map()
         # dw Session 的全部读取也收口为一个显式事务（本请求无 dw 写，纯防隐式悬挂）
         async with self.repository.session.begin():
             known_player_names = await self.repository.list_known_player_names()
@@ -216,29 +206,14 @@ class AdminIngestService:
                 row["faction_name"] for row in await self.repository.list_factions()
             }
 
-        # ---- 3) 差集场次里出现的名字集合，用于精准的同名档案对账 ----
-        detail_cache: dict[str, dict] = {}
-        for match_key in new_keys:
-            detail_cache[match_key] = await client.fetch_match_detail(match_key)
-        pending_names = {
-            _clean(p["name"], MAX_NAME_LENGTH)
-            for detail in detail_cache.values()
-            for p in detail["players"]
-        }
-        overrides, unqueryable = await resolve_conflicts_for_matches(
-            client, name_index, new_keys, pending_names
-        )
-        stats.unqueryable = unqueryable
-
-        # ---- 4) 逐场消歧 + 校验 + 写暂存 ----
+        # ---- 3) 逐场校验 + 写暂存（座位保留原始昵称，仅标警告） ----
         for match_key in new_keys:
             try:
+                detail = await client.fetch_match_detail(match_key)
                 staging = await self._build_staging_row(
                     match_key,
-                    detail_cache[match_key],
+                    detail,
                     name_index=name_index,
-                    alias_map=alias_map,
-                    overrides=overrides,
                     known_player_names=known_player_names,
                     season_windows=season_windows,
                     lords=lords,
@@ -267,11 +242,7 @@ class AdminIngestService:
                 f"增量拉取完成：新场次 {stats.fetched} 场已入待审队列"
                 f"（含警告 {stats.warnings} 场），站点共 {len(summary_items)} 场"
             ),
-            after={
-                "fetched": stats.fetched,
-                "warnings": stats.warnings,
-                "unqueryable": unqueryable,
-            },
+            after={"fetched": stats.fetched, "warnings": stats.warnings},
             auth=auth,
         )
         async with self.ingest_repository.session.begin():
@@ -293,14 +264,17 @@ class AdminIngestService:
         detail: dict,
         *,
         name_index: dict[str, list[dict]],
-        alias_map: dict[str, str],
-        overrides: dict[tuple[str, str], str],
         known_player_names: set[str],
         season_windows: list[dict],
         lords: set[str],
         factions: set[str],
     ) -> dict:
-        """把一场外部详情转换成暂存行：三层消歧 + 警告标记"""
+        """把一场外部详情转换成暂存行：座位保留原始昵称，只做警告标记。
+
+        不预执行任何名字统一（曾用名归一 / 全局映射改写均由人工在审核台
+        指认，或在「选手映射」页维护后联动刷新），只按站点 identity 目录
+        与 dw 已知名单标记需要人工留意的警告。
+        """
 
         raw = detail["match"]
         match_id = _check_clean(raw["match_key"], MAX_MATCH_ID_LENGTH, "对局编号")
@@ -310,7 +284,7 @@ class AdminIngestService:
             raise FoxminerClientError(f"对局 {match_id} 整点小时非法：{slot_hour}")
         banned = _clean(raw.get("disabled_faction"), MAX_FACTION_LENGTH) or None
 
-        # 三层消歧逐座执行，warnings 汇总到座位级
+        # 逐座保留原始昵称，warnings 汇总到座位级
         seats: list[dict] = []
         raw_seats: list[dict] = []
         for player in detail["players"]:
@@ -321,46 +295,28 @@ class AdminIngestService:
                 raise FoxminerClientError(f"对局 {match_id} 座位号非法：{seat_no}")
 
             warnings: list[str] = []
-            source = "kept"
-            final_name = raw_name
-
-            # 第一层：identity 唯一归属自动归一到当前昵称
+            # 名字归属核对（只标记，不改写）：
+            # 站点 identity 目录里多个选手用过该名 -> 同名多人；查无此人 -> 无档案
             owners = name_index.get(raw_name, [])
-            if len(owners) == 1:
-                final_name = _clean(owners[0]["name"], MAX_NAME_LENGTH)
-                source = "identity" if final_name != raw_name else "direct"
-            elif len(owners) > 1:
-                # 同名冲突：优先档案对账结果，没对上的按名保留并标警告
-                override = overrides.get((match_id, raw_name))
-                if override:
-                    final_name = _clean(override, MAX_NAME_LENGTH)
-                    source = "identity"
-                else:
-                    warnings.append("ambiguous_name")
-            else:
+            if len(owners) > 1:
+                warnings.append("ambiguous_name")
+            elif not owners:
                 warnings.append("unmapped_name")
-
-            # 进入第二层映射 / 人工指认前的初始基准名，供后续二次指认写全局映射用
-            origin_name = final_name
-
-            # 第二层：全局曾用名映射（identity 层之后仍命中的小号）
-            if final_name in alias_map and alias_map[final_name] != final_name:
-                final_name = alias_map[final_name]
-                source = "alias"
-
-            # 警告：库外首次出现的新昵称 / 未收录棋手（命中全局映射时标准名已确认）
-            if source == "alias":
-                warnings = [w for w in warnings if w not in NAME_RESOLUTION_WARNINGS]
-            elif final_name not in known_player_names:
+            # dw 库内首次出现的新昵称
+            if raw_name not in known_player_names:
                 warnings.append("new_player")
             if lord not in lords:
                 warnings.append("unknown_lord")
 
+            source = (
+                "direct"
+                if len(owners) == 1 and owners[0]["name"] == raw_name
+                else "kept"
+            )
             seats.append(
                 {
                     "seat": seat_no,
-                    "origin_name": origin_name,
-                    "player_name": final_name,
+                    "player_name": raw_name,
                     "lord_name": lord,
                     "final_place": seat_no,
                     "source": source,
@@ -419,25 +375,12 @@ class AdminIngestService:
         match_id: str,
         seat_no: int,
         player_name: str,
-        scope: str,
-        note: str,
         auth: AdminAuthContext,
     ) -> dict:
         """
-        第三层人工指认：把某场某座位指定为真实选手。
-
-        - scope=match：仅本场借号指认，只改该暂存座位（source=manual）；
-        - scope=global：写入全局曾用名映射，并联动刷新待审队列中同名座位。
+        人工指认：把某场某座位指定为真实选手（仅本场借号/代打，只改该座位）。
+        全局曾用名映射统一在「维表配置-选手映射」页维护。
         """
-        # 全局指认先校验标准名（与「选手映射」页同一口径），失败时座位不动
-        if scope == "global" and not await self.repository.player_name_exists(
-            player_name
-        ):
-            raise HTTPException(
-                409,
-                f"标准名「{player_name}」在库内没有任何出场记录，"
-                "如确为新选手请先录入一场对局或改用「仅本场」指认",
-            )
         async with self.ingest_repository.session.begin():
             staging = await self.ingest_repository.get_staging(match_id)
             if staging is None:
@@ -450,18 +393,13 @@ class AdminIngestService:
             if target is None:
                 raise HTTPException(404, f"座位 {seat_no} 不存在")
             previous_name = str(target["player_name"])
-            # 基准曾用名锁定为首次人工改动前的名字，防止二次指认污染真实老选手映射
+            # 首次人工改动前的名字锁定为基准名（origin_name）并记录改动痕迹
+            # （assigned_from），供审核台展示「原 X」；后续多次指认不覆盖
             origin_name = str(
                 target.get("origin_name")
                 or target.get("assigned_from")
                 or previous_name
             ).strip()
-            if scope == "global" and origin_name == player_name:
-                raise HTTPException(
-                    422,
-                    f"原始昵称「{origin_name}」与目标标准名相同，"
-                    "改回原名请使用「仅本场」指认",
-                )
 
             target.setdefault("origin_name", origin_name)
             target.setdefault("assigned_from", previous_name)
@@ -479,27 +417,12 @@ class AdminIngestService:
                 match_id, seats, has_warning
             )
 
-        refreshed = 0
-        if scope == "global":
-            async with self.alias_repository.session.begin():
-                await self.alias_repository.upsert_alias(
-                    origin_name, player_name, note or "采集审核全局指认"
-                )
-            async with self.ingest_repository.session.begin():
-                refreshed = await self.ingest_repository.refresh_pending_with_alias_map(
-                    {origin_name: player_name}
-                )
-
         await self._write_audit(
             action="ingest.assign",
             target_id=f"{match_id}#{seat_no}",
             summary=(
                 f"指认 {match_id} {seat_no} 号位：{previous_name} → {player_name}"
-                + (
-                    f"（将 {origin_name} → {player_name} 写入全局曾用名映射）"
-                    if scope == "global"
-                    else "（仅本场借号）"
-                )
+                "（仅本场借号）"
             ),
             before={
                 "match_id": match_id,
@@ -514,8 +437,6 @@ class AdminIngestService:
             "match_id": match_id,
             "seat": seat_no,
             "player_name": player_name,
-            "scope": scope,
-            "refreshed_staging": refreshed,
         }
 
     # ==================== 批量入库 / 忽略 ====================

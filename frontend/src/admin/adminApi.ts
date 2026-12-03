@@ -365,17 +365,13 @@ export async function assignStagingSeat(payload: {
   match_id: string;
   seat: number;
   player_name: string;
-  scope: "match" | "global";
-  note: string;
-}): Promise<{ refreshed_staging: number }> {
+}): Promise<{ match_id: string; seat: number; player_name: string }> {
   return adminFetch(
     "PATCH",
     `/ingest/staging/${encodeURIComponent(payload.match_id)}/seat`,
     {
       seat: payload.seat,
       player_name: payload.player_name,
-      scope: payload.scope,
-      note: payload.note,
     },
   );
 }

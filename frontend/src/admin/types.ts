@@ -127,7 +127,10 @@ export type PlayerAlias = {
   updated_at: string;
 };
 
-/** 座位来源：direct=本名 / identity=曾用名归一 / alias=映射规则 / manual=人工指认 / kept=按名保留 */
+/**
+ * 座位来源：direct=本名 / manual=人工指认 / kept=按名保留。
+ * identity / alias 为旧版自动归一写入的来源值，仅为兼容存量暂存数据保留。
+ */
 export type SeatSource = "direct" | "identity" | "alias" | "manual" | "kept";
 
 /** 座位警告编码 */

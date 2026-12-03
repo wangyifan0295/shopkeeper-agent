@@ -3,8 +3,10 @@
  * 外部新对局 → 待审 → 入库的可视化流水线，替代原命令行三步流程：
  * - 顶部：「拉取最新未入库对局」+ 状态筛选（待审 / 含警告 / 已就绪 / 已忽略）
  * - 主体：每场一张卡片（3 × 2 战果网格复用对局管理样式），
- *   警告座位橙红描边、来源微标（本名 / 曾用名 / 映射 / 指认 / 按名保留）
- * - 点击任意座位弹出指认浮层：仅本场借号，或写入全局曾用名映射
+ *   座位一律保留站点原始昵称（不做自动归一），警告座位橙红描边、
+ *   来源微标（本名 / 曾用名 / 映射 / 指认 / 按名保留）
+ * - 点击任意座位弹出指认浮层：改名仅对当前座位生效（借号/代打），
+ *   全局曾用名映射统一到「维表配置-选手映射」页维护
  * - 勾选批量入库 / 一键入库全部无冲突场次 / 忽略废局
  */
 import {
@@ -19,7 +21,6 @@ import {
   Button,
   Card,
   Checkbox,
-  Input,
   Popconfirm,
   Popover,
   Segmented,
@@ -48,7 +49,11 @@ const STAGING_PAGE_SIZE = 9;
 /** 状态筛选 */
 type StatusFilter = "all" | "warning" | "clean" | "ignored";
 
-/** 座位来源 -> 微标文案与配色 */
+/**
+ * 座位来源 -> 微标文案与配色。
+ * 采集已不再自动改写名字（identity / alias 只会出现在旧版暂存数据中，
+ * 保留映射以防历史待审行渲染成空标签）。
+ */
 const SOURCE_META: Record<string, { label: string; color: string }> = {
   direct: { label: "本名", color: "default" },
   identity: { label: "曾用名归一", color: "cyan" },
@@ -106,28 +111,36 @@ export function IngestAdminPage() {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [players, setPlayers] = useState<string[]>([]);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      const status = filter === "ignored" ? "ignored" : "pending";
-      const warningFilter =
-        filter === "warning" ? "warning" : filter === "clean" ? "clean" : "";
-      const data = await fetchStaging({
-        status,
-        warningFilter,
-        page,
-        pageSize: STAGING_PAGE_SIZE,
-      });
-      setRows(data.rows);
-      setStats(data.stats);
-      setTotal(data.total);
-      setSelected(new Set());
-    } catch (error) {
-      message.error(error instanceof Error ? error.message : "待审列表加载失败");
-    } finally {
-      setLoading(false);
-    }
-  }, [filter, page, message]);
+  /**
+   * 加载待审列表。
+   * silent=true 用于指认 / 忽略等局部操作后的刷新：不切换全屏 Spin、
+   * 不清空勾选，列表 DOM 按 match_id 复用，滚动位置不丢失。
+   */
+  const load = useCallback(
+    async ({ silent = false }: { silent?: boolean } = {}) => {
+      if (!silent) setLoading(true);
+      try {
+        const status = filter === "ignored" ? "ignored" : "pending";
+        const warningFilter =
+          filter === "warning" ? "warning" : filter === "clean" ? "clean" : "";
+        const data = await fetchStaging({
+          status,
+          warningFilter,
+          page,
+          pageSize: STAGING_PAGE_SIZE,
+        });
+        setRows(data.rows);
+        setStats(data.stats);
+        setTotal(data.total);
+        if (!silent) setSelected(new Set());
+      } catch (error) {
+        message.error(error instanceof Error ? error.message : "待审列表加载失败");
+      } finally {
+        if (!silent) setLoading(false);
+      }
+    },
+    [filter, page, message],
+  );
 
   useEffect(() => {
     void load();
@@ -144,8 +157,9 @@ export function IngestAdminPage() {
     try {
       const result = await ingestFetch();
       message.success(result.message);
-      setPage(1);
-      void load();
+      // 回第一页看新场次：page 已是 1 时 useEffect 不会重跑，需手动加载
+      if (page === 1) void load();
+      else setPage(1);
     } catch (error) {
       message.error(error instanceof Error ? error.message : "拉取失败");
     } finally {
@@ -180,8 +194,9 @@ export function IngestAdminPage() {
           `已入库 ${result.committed} 场，胜率预测与问数索引已刷新`,
         );
       }
-      setPage(1);
-      void load();
+      // 入库后行数减少，回第一页刷新：page 已是 1 时 useEffect 不会重跑，需手动加载
+      if (page === 1) void load();
+      else setPage(1);
     } catch (error) {
       message.error(error instanceof Error ? error.message : "入库失败");
     } finally {
@@ -193,7 +208,13 @@ export function IngestAdminPage() {
     try {
       const result = await ignoreStaging(matchIds, ignored);
       message.success(`已${ignored ? "忽略" : "恢复待审"} ${result.updated} 场`);
-      void load();
+      // 当前页全部行都被移出列表（忽略 / 已忽略页签下恢复）且不在第一页时，
+      // 退一页整体重载，防止页码越界；其余情况静默刷新保留滚动位置
+      if (rows.length === matchIds.length && page > 1) {
+        setPage((prev) => prev - 1);
+        return;
+      }
+      void load({ silent: true });
     } catch (error) {
       message.error(error instanceof Error ? error.message : "操作失败");
     }
@@ -203,24 +224,16 @@ export function IngestAdminPage() {
     match: StagingMatch,
     seat: StagingSeat,
     playerName: string,
-    scope: "match" | "global",
-    note: string,
   ) => {
     try {
-      const result = await assignStagingSeat({
+      await assignStagingSeat({
         match_id: match.match_id,
         seat: seat.seat,
         player_name: playerName,
-        scope,
-        note,
       });
-      message.success(
-        `已指认 ${seat.seat} 号位为 ${playerName}` +
-          (result.refreshed_staging
-            ? `，并联动刷新 ${result.refreshed_staging} 场待审对局`
-            : ""),
-      );
-      void load();
+      message.success(`已指认 ${seat.seat} 号位为 ${playerName}`);
+      // 静默刷新：只替换当前页数据，不切全屏 Spin，列表与滚动位置原地保留
+      void load({ silent: true });
     } catch (error) {
       // 抛回给浮层：失败时保持浮层打开，方便管理员就地修正后重试
       message.error(error instanceof Error ? error.message : "指认失败");
@@ -415,8 +428,6 @@ function SeatCard({
     match: StagingMatch,
     seat: StagingSeat,
     playerName: string,
-    scope: "match" | "global",
-    note: string,
   ) => Promise<void>;
 }) {
   const tierClass =
@@ -477,7 +488,7 @@ function SeatCard({
   );
 }
 
-/** 指认浮层：输入真实选手 + 保存模式二选一 */
+/** 指认浮层：输入真实选手，保存后仅对当前座位生效 */
 function AssignPopover({
   match,
   seat,
@@ -492,14 +503,10 @@ function AssignPopover({
     match: StagingMatch,
     seat: StagingSeat,
     playerName: string,
-    scope: "match" | "global",
-    note: string,
   ) => Promise<void>;
   children: ReactNode;
 }) {
   const [playerName, setPlayerName] = useState(seat.player_name);
-  const [scope, setScope] = useState<"match" | "global">("match");
-  const [note, setNote] = useState("");
   const [saving, setSaving] = useState(false);
   const [open, setOpen] = useState(false);
   const { message } = AntdApp.useApp();
@@ -508,8 +515,6 @@ function AssignPopover({
   const handleOpenChange = (next: boolean) => {
     if (next) {
       setPlayerName(seat.player_name);
-      setScope("match");
-      setNote("");
     }
     setOpen(next);
   };
@@ -520,14 +525,9 @@ function AssignPopover({
       message.warning("请输入选手昵称");
       return;
     }
-    const origin = (seat.origin_name ?? seat.assigned_from ?? seat.player_name).trim();
-    if (cleaned === origin && scope === "global") {
-      message.warning("原始昵称与标准名相同，改回原名请使用「仅本场」指认");
-      return;
-    }
     setSaving(true);
     try {
-      await onAssign(match, seat, cleaned, scope, note.trim());
+      await onAssign(match, seat, cleaned);
       setOpen(false);
     } finally {
       setSaving(false);
@@ -554,24 +554,6 @@ function AssignPopover({
             filterOption={(input, option) => (option?.value ?? "").includes(input)}
             placeholder="输入或选择真实选手"
           />
-          <Segmented<"match" | "global">
-            block
-            value={scope}
-            onChange={setScope}
-            options={[
-              { label: "仅本场（借号/代打）", value: "match" },
-              { label: "设为全局曾用名", value: "global" },
-            ]}
-          />
-          {scope === "global" && (
-            <Input
-              size="small"
-              placeholder="备注（如：某主播小号）"
-              maxLength={255}
-              value={note}
-              onChange={(event) => setNote(event.target.value)}
-            />
-          )}
           <Space style={{ justifyContent: "flex-end", width: "100%" }}>
             <Button size="small" onClick={() => setOpen(false)}>
               取消

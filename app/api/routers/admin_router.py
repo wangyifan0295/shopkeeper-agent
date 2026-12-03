@@ -656,16 +656,12 @@ async def ingest_staging_handler(
 
 
 class SeatAssignRequest(BaseModel):
-    """座位借号指认请求体"""
+    """座位借号指认请求体（仅本场，全局映射走「选手映射」页）"""
 
     model_config = ConfigDict(extra="forbid")
 
     seat: int = Field(ge=1, le=6, description="座位号 1-6")
     player_name: str = Field(min_length=1, max_length=50, description="真实选手昵称")
-    scope: Literal["match", "global"] = Field(
-        description="match=仅本场借号指认 / global=写入全局曾用名映射"
-    )
-    note: str = Field(default="", max_length=255, description="备注（全局映射时生效）")
 
 
 @admin_router.patch("/ingest/staging/{match_id}/seat")
@@ -675,13 +671,11 @@ async def ingest_assign_seat_handler(
     auth: AdminAuthDep,
     service: Annotated[AdminIngestService, Depends(get_admin_ingest_service)],
 ):
-    """指认单场某座位选手：仅本场借号，或同步写入全局曾用名映射"""
+    """指认单场某座位选手：仅本场借号/代打，只改该座位"""
     return await service.assign_seat(
         match_id,
         payload.seat,
         payload.player_name.strip(),
-        payload.scope,
-        payload.note.strip(),
         auth,
     )
 

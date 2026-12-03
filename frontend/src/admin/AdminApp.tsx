@@ -66,7 +66,7 @@ const MENU_ITEMS: {
   {
     key: "ingest",
     label: "采集审核",
-    subtitle: "外部新对局增量拉取、借号指认与曾用名消歧，勾选批量入库",
+    subtitle: "外部新对局增量拉取、保留原始昵称人工核对，勾选批量入库",
     icon: <CloudDownloadOutlined />,
   },
   {
