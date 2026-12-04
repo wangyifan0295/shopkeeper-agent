@@ -1,0 +1,56 @@
+name: deploy
+
+# 推送服务器分支：自动构建前端并替换服务器源码（不重启，上线时机人工控制）
+# 上线操作：ssh 到服务器执行 bash /opt/wanxiangqi/deploy.sh
+on:
+  push:
+    branches: [feature/wanxiang-chess-server]
+  workflow_dispatch:
+
+# 同一时间只允许一个部署在跑，后来的 push 取消排队中的旧任务
+concurrency:
+  group: deploy-wanxiangqi
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.33.0
+
+      - name: 安装 Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+
+      - name: 构建前端
+        run: |
+          pnpm -C frontend install --frozen-lockfile
+          pnpm -C frontend build
+
+      - name: 打部署包
+        # .env/.env.admin/.venv 不在 git 仓库里，天然不会进包；dist 刚构建完会包含
+        run: tar -czf deploy.tar.gz --exclude=.git --exclude=frontend/node_modules .
+
+      - name: 上传并替换源码（不重启，上线时机人工控制）
+        env:
+          SSH_KEY: ${{ secrets.SSH_KEY }}
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+        run: |
+          echo "$SSH_KEY" > key && chmod 600 key
+          scp -i key -o StrictHostKeyChecking=accept-new deploy.tar.gz root@${SSH_HOST}:/tmp/wanxiangqi-deploy.tar.gz
+          ssh -i key -o StrictHostKeyChecking=accept-new root@${SSH_HOST} '
+            set -e
+            tar -xzf /tmp/wanxiangqi-deploy.tar.gz -C /opt/wanxiangqi --strip-components=1
+            rm -f /tmp/wanxiangqi-deploy.tar.gz
+            echo "=== 源码已替换到 /opt/wanxiangqi（服务仍运行旧版本）==="
+            echo "=== 确认上线时执行：bash /opt/wanxiangqi/deploy.sh ==="
+          '
