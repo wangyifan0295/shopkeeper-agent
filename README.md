@@ -62,7 +62,9 @@ Docker：仅 mysql 8.0 一个容器（127.0.0.1:3306）
 - 采集审核台：foxminer 增量拉取 → 三层消歧（identity → 映射 → 人工指认）→ 单事务批量入库，支持忽略废局
 - 审计日志与一键还原：全链路 before/after 快照，match / merge 误操作可回滚
 
-## 🚀 部署（Linux 服务器）
+## 🚀 首次部署（Linux 服务器）
+
+仅在拿到一台全新服务器时走一遍；之后的日常更新见下一节「CI 半自动部署」。
 
 前置：Docker + docker compose 插件、uv、nginx；防火墙 / 安全组放行 80；SELinux 执行 `setsebool -P httpd_can_network_connect 1`。
 
@@ -130,6 +132,41 @@ nginx -t && systemctl enable --now nginx
 
 浏览器访问 `http://服务器IP` 即工作台，`http://服务器IP/#admin` 进管理端。
 
+## 🔄 日常更新：CI 半自动部署
+
+push 到本分支即触发 [GitHub Actions](.github/workflows/deploy.yml) 自动同步源码；**上线时机人工控制**——CI 只替换文件不重启，服务全程在线。
+
+```text
+git push（feature/wanxiang-chess-server）
+   ↓ 自动（约 1 分钟）
+CI：检出 → 构建前端（GitHub 构建机现场编译 dist，服务器无需 Node）
+    → 打包 → scp 上传 → 解包覆盖 /opt/wanxiangqi
+   【此时磁盘是新代码，运行中的服务仍是旧版】
+   ↓ 想上线的时候（人工）
+服务器：bash /opt/wanxiangqi/deploy.sh
+   ↓ 自动（停机约 3 秒）
+uv sync 依赖对齐 → systemctl restart → 健康检查 200 → 完成
+```
+
+**一次性准备**（新服务器 / 重新生成密钥时）：
+
+```bash
+# 服务器：生成 CI 专用密钥对（专钥专用，吊销只删 authorized_keys 一行）
+ssh-keygen -t ed25519 -f ~/.ssh/deploy_key -N "" -C "github-actions"
+cat ~/.ssh/deploy_key.pub >> ~/.ssh/authorized_keys
+cat ~/.ssh/deploy_key   # 整段私钥（含 BEGIN/END 行）
+
+# GitHub 仓库网页：Settings → Secrets and variables → Actions 建两个秘密
+#   SSH_KEY  = 上面整段私钥（换行是格式的一部分，原样粘贴）
+#   SSH_HOST = 服务器公网 IP
+```
+
+**上线时机口诀**：前端随 CI 自动生效（nginx 现读磁盘）；后端必须敲 `deploy.sh` 才生效（进程重启才认领新代码）。分不清某次改动算前端还是后端时，**每次 push 后都敲一遍 deploy.sh 即永远正确**。
+
+**回滚**：`git revert <提交>` 后 push，CI 自动把上一版源码同步过去，再敲一次 `deploy.sh` 即恢复。
+
+**分工边界**：CI 只替换代码文件——`.env` / `.env.admin`（不在 git 内）、MySQL 数据卷、`logs/` 均不受影响；数据库表结构变更仍需手动在服务器执行 SQL。
+
 ## 🛠️ 本地开发（本分支）
 
 ```bash
@@ -154,7 +191,9 @@ cd frontend && pnpm install && pnpm dev              # 前端 :5173（/api 代�
 │   ├── repositories/     # MySQL 数据访问层（stats / predict / admin / ingest / audit）
 │   ├── scripts/          # 管理端口令工具、账号加固、数据导入与核对脚本
 │   └── services/         # 统计、胜率预测、管理端写服务、采集服务、foxminer 客户端
+├── .github/workflows/    # CI 流水线：push 即构建前端并同步源码到服务器（不重启）
 ├── conf/                 # app_config.yaml（账号名口令全部 ${oc.env:...} 引用 .env）
+├── deploy.sh             # 人工上线脚本：uv sync → restart → 健康检查（时机自控）
 ├── docker/               # compose（仅 MySQL）+ 建表 SQL + 首启账号初始化脚本
 ├── frontend/             # React 19 工作台（5 视图）+ AntD 管理端（/#admin 懒加载）
 ├── main.py               # FastAPI 应用入口
