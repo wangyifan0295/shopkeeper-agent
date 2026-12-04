@@ -16,6 +16,7 @@
 venv/
 env/
 .env
+.env.admin
 __pycache__/
 *.py[cod]
 *$py.class
@@ -64,3 +65,4 @@ docker/embedding/
 # Hallmark 设计工具缓存
 .hallmark/
 data/
+.zcode/

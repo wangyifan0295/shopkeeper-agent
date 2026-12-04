@@ -171,9 +171,10 @@ uv sync
 
 ```bash
 cp .env.example .env
+cp .env.admin.example .env.admin
 ```
 
-把 `.env` 中的 `LLM_API_KEY` 替换成真实密钥：
+把 `.env` 中的 `LLM_API_KEY` 替换成真实密钥（`.env.admin` 是管理端网页登录配置，见文件内注释）：
 
 ```bash
 LLM_API_KEY=your_real_api_key
@@ -216,7 +217,7 @@ docker compose -f docker/docker-compose.yaml up -d
 | Qdrant        | `6333` |
 | Embedding     | `8081` |
 
-> `docker/mysql/meta.sql` 和 `docker/mysql/dw.sql` 会在 MySQL 容器首次启动时自动初始化元数据库和教学数仓。
+> `docker/mysql/meta.sql` 和 `docker/mysql/dw.sql` 会在 MySQL 容器首次启动时自动初始化元数据库和教学数仓。全部数据库账号与口令统一从项目根 `.env` 读取（root 口令为 `MYSQL_ROOT_PASSWORD`，业务账号名可经 `DB_META_USER` 等变量修改），由 `docker/mysql/z_admin_security.sh` 在首次启动时创建，`docker-compose.yaml` 内不再保存任何口令。
 
 ### 7. 构建元数据知识库
 

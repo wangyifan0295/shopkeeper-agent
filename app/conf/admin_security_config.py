@@ -1,10 +1,11 @@
 """
 管理端安全配置
 
-集中安全读取 .env 中的 ADMIN_* 环境变量。这些值不经过 OmegaConf：
-Argon2id 口令哈希形如 $argon2id$v=19$... 含有 $ 字符，若走 OmegaConf
-字符串插值或 python-dotenv 默认插值，哈希会被错误展开而损坏，
-所以这里用 interpolate=False 加载 .env 后直接从 os.environ 读取。
+集中安全读取 .env.admin 中的 ADMIN_* 环境变量。这些值不经过 OmegaConf、
+也不注入任何 Docker 容器：Argon2id 口令哈希形如 $argon2id$v=19$... 含有 $
+字符，新版 docker compose 会对 env_file 的值做 $ 变量插值，哈希会被错误
+展开并触发大量告警，因此管理端登录配置与容器所需的数据库凭据（.env）分家，
+只有后端进程经 python-dotenv（interpolate=False）读取。
 """
 
 import os
@@ -18,9 +19,11 @@ from pwdlib import PasswordHash
 # 项目根目录：app/conf/admin_security_config.py 往上两级
 PROJECT_ROOT = Path(__file__).parents[2]
 
-# 关闭插值加载 .env，保证 Argon2id 哈希中的 $ 分段不被展开
+# 关闭插值加载：先 .env（数据库/LLM 凭据，app_config.yaml 的 oc.env 引用也在读），
+# 再 .env.admin（管理端登录配置）。保证 Argon2id 哈希中的 $ 分段不被展开；
 # load_dotenv 不会覆盖已存在的环境变量，重复调用是幂等的
 load_dotenv(PROJECT_ROOT / ".env", interpolate=False)
+load_dotenv(PROJECT_ROOT / ".env.admin", interpolate=False)
 
 # 管理员口令校验统一走 Argon2id：pyproject 已固定 pwdlib[argon2]，
 # recommended() 因此始终以 Argon2Hasher 作为首选哈希器

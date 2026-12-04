@@ -40,7 +40,7 @@ async def lifespan(app: FastAPI):
     # require_admin 守卫会拒绝放行任何 /api/admin/* 请求
     if load_admin_security_config() is None:
         logger.warning(
-            "管理端安全配置未就绪（.env 缺少合法的 ADMIN_USERNAME / "
+            "管理端安全配置未就绪（.env.admin 缺少合法的 ADMIN_USERNAME / "
             "ADMIN_PASSWORD_HASH / ADMIN_JWT_SECRET），全部 /api/admin/* 接口将拒绝服务"
         )
 

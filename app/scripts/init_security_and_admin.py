@@ -3,11 +3,12 @@
 
 面向已经初始化过数据卷的 MySQL 容器，用 root 账号执行一次即可完成：
 1. 创建管理端独立审计库 admin 与 admin_audit_log 审计表；
-2. 创建最小权限只读账号 dw_readonly（仅 dw 库 5 张业务表 SELECT）；
-3. 创建管理端读写账号 admin_rw（dw / admin / meta 三库读写）；
-4. 收敛 didilili 旧账号在 dw 库的残留 ALL 权限（保留 meta 库使用权）；
-5. 顺带校验 dw_readonly 确实无法执行 DELETE，输出自检结论。
-无需销毁现有对局数据卷。账号口令从项目根 .env 读取，
+2. 创建最小权限只读账号（缺省 dw_readonly，仅 dw 库 5 张业务表的 SELECT）；
+3. 创建管理端读写账号（缺省 admin_rw，dw / admin / meta 三库读写）；
+4. 创建/同步 meta 库账号（缺省 didilili）并收敛其在 dw 库的残留 ALL 权限；
+5. 顺带校验只读账号确实无法执行 DELETE，输出自检结论。
+无需销毁现有对局数据卷。账号名与口令统一从 app_config（.env 的
+DB_META_USER / DW_READONLY_USER / ADMIN_RW_USER 等变量）读取，
 保证数据库账号与应用配置永远同源。
 
 用法：
@@ -122,6 +123,10 @@ async def _grant_exists(conn, user: str, pattern: str) -> bool:
 async def main(cli_root_password: str | None = None) -> None:
     dw_host = app_config.db_dw.host
     dw_port = app_config.db_dw.port
+    # 账号名与口令同源：账号名来自 app_config（.env 可配，缺省 didilili 等现名）
+    meta_user = app_config.db_meta.user
+    dw_readonly_user = app_config.db_dw.user
+    admin_rw_user = app_config.db_admin.user
     root_password = _require_root_password(cli_root_password)
     db_meta_password = _require_env_password("DB_META_PASSWORD")
     dw_readonly_password = _require_env_password("DW_READONLY_PASSWORD")
@@ -157,14 +162,14 @@ async def main(cli_root_password: str | None = None) -> None:
             # ---- 2) 最小权限只读账号 dw_readonly ----
             await conn.execute(
                 text(
-                    "CREATE USER IF NOT EXISTS 'dw_readonly'@'%' "
+                    f"CREATE USER IF NOT EXISTS '{dw_readonly_user}'@'%' "
                     f"IDENTIFIED BY '{_esc(dw_readonly_password)}'"
                 )
             )
             # 幂等更新口令：.env 改口令后重跑脚本即可生效
             await conn.execute(
                 text(
-                    "ALTER USER 'dw_readonly'@'%' "
+                    f"ALTER USER '{dw_readonly_user}'@'%' "
                     f"IDENTIFIED BY '{_esc(dw_readonly_password)}'"
                 )
             )
@@ -176,46 +181,48 @@ async def main(cli_root_password: str | None = None) -> None:
                 "fact_match_player",
             ):
                 await conn.execute(
-                    text(f"GRANT SELECT ON dw.{table} TO 'dw_readonly'@'%'")
+                    text(f"GRANT SELECT ON dw.{table} TO '{dw_readonly_user}'@'%'")
                 )
 
             # ---- 3) 管理端读写账号 admin_rw ----
             await conn.execute(
                 text(
-                    "CREATE USER IF NOT EXISTS 'admin_rw'@'%' "
+                    f"CREATE USER IF NOT EXISTS '{admin_rw_user}'@'%' "
                     f"IDENTIFIED BY '{_esc(admin_rw_password)}'"
                 )
             )
             await conn.execute(
                 text(
-                    "ALTER USER 'admin_rw'@'%' "
+                    f"ALTER USER '{admin_rw_user}'@'%' "
                     f"IDENTIFIED BY '{_esc(admin_rw_password)}'"
                 )
             )
             for database in ("dw", "admin", "meta"):
                 await conn.execute(
-                    text(f"GRANT ALL PRIVILEGES ON {database}.* TO 'admin_rw'@'%'")
+                    text(f"GRANT ALL PRIVILEGES ON {database}.* TO '{admin_rw_user}'@'%'")
                 )
 
-            # ---- 4) 同步 didilili 的 meta 库口令并收敛其在 dw 库的残留权限 ----
+            # ---- 4) 创建/同步 meta 库账号并收敛其在 dw 库的残留权限 ----
             await conn.execute(
                 text(
-                    "CREATE USER IF NOT EXISTS 'didilili'@'%' "
+                    f"CREATE USER IF NOT EXISTS '{meta_user}'@'%' "
                     f"IDENTIFIED BY '{_esc(db_meta_password)}'"
                 )
             )
             await conn.execute(
                 text(
-                    "ALTER USER 'didilili'@'%' "
+                    f"ALTER USER '{meta_user}'@'%' "
                     f"IDENTIFIED BY '{_esc(db_meta_password)}'"
                 )
             )
-            await conn.execute(text("GRANT ALL PRIVILEGES ON meta.* TO 'didilili'@'%'"))
-            if await _grant_exists(conn, "'didilili'@'%'", "ON `dw`.*"):
+            await conn.execute(
+                text(f"GRANT ALL PRIVILEGES ON meta.* TO '{meta_user}'@'%'")
+            )
+            if await _grant_exists(conn, f"'{meta_user}'@'%'", "ON `dw`.*"):
                 await conn.execute(
-                    text("REVOKE ALL PRIVILEGES ON dw.* FROM 'didilili'@'%'")
+                    text(f"REVOKE ALL PRIVILEGES ON dw.* FROM '{meta_user}'@'%'")
                 )
-                print("已收敛 didilili 在 dw 库的全部权限（meta 库口令已同步）")
+                print(f"已收敛 {meta_user} 在 dw 库的全部权限（meta 库口令已同步）")
 
             await conn.execute(text("FLUSH PRIVILEGES"))
             await conn.commit()
@@ -236,7 +243,7 @@ async def main(cli_root_password: str | None = None) -> None:
     readonly_engine = create_async_engine(
         URL.create(
             drivername="mysql+asyncmy",
-            username="dw_readonly",
+            username=dw_readonly_user,
             password=dw_readonly_password,
             host=dw_host,
             port=dw_port,
@@ -248,21 +255,21 @@ async def main(cli_root_password: str | None = None) -> None:
         ok_select = (
             await conn.execute(text("select count(*) from dim_season"))
         ).scalar()
-        print(f"自检：dw_readonly 可 SELECT dim_season（{ok_select} 行）")
+        print(f"自检：{dw_readonly_user} 可 SELECT dim_season（{ok_select} 行）")
 
         try:
             await conn.execute(text("delete from dim_season where 1=0"))
-            print("自检失败：dw_readonly 竟然可以执行 DELETE！")
+            print(f"自检失败：{dw_readonly_user} 竟然可以执行 DELETE！")
             sys.exit(1)
         except Exception:
-            print("自检：dw_readonly 执行 DELETE 被数据库拒绝（符合预期）")
+            print(f"自检：{dw_readonly_user} 执行 DELETE 被数据库拒绝（符合预期）")
 
         try:
             await conn.execute(text("select count(*) from admin.admin_audit_log"))
-            print("自检失败：dw_readonly 竟然可以访问 admin 库！")
+            print(f"自检失败：{dw_readonly_user} 竟然可以访问 admin 库！")
             sys.exit(1)
         except Exception:
-            print("自检：dw_readonly 访问 admin 库被数据库拒绝（符合预期）")
+            print(f"自检：{dw_readonly_user} 访问 admin 库被数据库拒绝（符合预期）")
     await readonly_engine.dispose()
 
     print("init_security_and_admin：安全底座加固完成")

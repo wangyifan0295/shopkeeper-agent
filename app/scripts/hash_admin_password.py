@@ -2,7 +2,7 @@
 管理员口令哈希生成工具
 
 交互式（隐藏输入）读取口令并输出 Argon2id 哈希串，
-粘贴到项目根 .env 的 ADMIN_PASSWORD_HASH 即可完成管理员口令配置，
+粘贴到项目根 .env.admin 的 ADMIN_PASSWORD_HASH 即可完成管理员口令配置，
 代码仓与配置文件全程零明文口令。
 
 用法：
@@ -35,7 +35,7 @@ def main() -> None:
     print()
     print(hash_admin_password(password))
     print()
-    print("请粘贴到项目根 .env 的 ADMIN_PASSWORD_HASH= 后面，然后重启服务生效。")
+    print("请粘贴到项目根 .env.admin 的 ADMIN_PASSWORD_HASH= 后面，然后重启服务生效。")
 
 
 if __name__ == "__main__":

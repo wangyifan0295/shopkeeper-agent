@@ -3,12 +3,14 @@ services:
     image: mysql:8.0
     container_name: mysql
     restart: unless-stopped
+    # 口令与账号名全部来自项目根 .env（由 env_file 注入容器环境）：
+    # MYSQL_ROOT_PASSWORD 供 MySQL 官方入口在首次建卷时设置 root；
+    # 三个业务账号由 mysql/z_admin_security.sh 在首启末尾统一创建。
+    # compose 内不出现任何口令；管理端登录配置在 .env.admin（含 $ 的
+    # Argon2 哈希），只被后端进程读取，绝不进容器——避免 compose 的
+    # env_file $ 插值把哈希错误展开
     env_file:
       - ../.env
-    environment:
-      MYSQL_ROOT_PASSWORD: dili123
-      MYSQL_USER: didilili
-      MYSQL_PASSWORD: dili123
     ports:
       - "127.0.0.1:3306:3306"
     volumes:

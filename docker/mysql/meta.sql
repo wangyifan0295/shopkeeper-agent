@@ -1,6 +1,6 @@
 SET NAMES utf8mb4;
 CREATE DATABASE meta DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci;
-GRANT ALL PRIVILEGES ON meta.* TO 'didilili'@'%';
+-- meta 库账号（缺省 didilili）的创建与授权统一在 z_admin_security.sh 完成，账号名可经 .env 配置
 
 USE meta;
 
