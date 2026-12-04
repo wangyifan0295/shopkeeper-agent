@@ -1,10 +1,9 @@
 /**
  * 维表配置页
- * Tabs 聚合 赛季管理 / 棋手目录 / 禁用阵营 / 选手映射 / 问数知识库 五个页签：
+ * Tabs 聚合 赛季管理 / 棋手目录 / 禁用阵营 / 选手映射 四个页签：
  * - 赛季：新增、编辑、设为当前（唯一默认赛季原子切换）、删除空赛季保护
  * - 棋手 / 阵营：新增、关键词搜索与状态筛选、行内 Switch 快速上下架、删除零引用保护
  * - 选手映射（二期）：全局曾用名字典 + 存量账本一键导入 + 历史战绩合并（含 Dry-Run 预检）
- * - 问数知识库（二期）：Meta / Qdrant / ES 三库健康概览与受保护的全量重建
  */
 import {
   CheckOutlined,
@@ -12,7 +11,6 @@ import {
   DeleteOutlined,
   MergeOutlined,
   PlusOutlined,
-  ReloadOutlined,
   SearchOutlined,
 } from "@ant-design/icons";
 import {
@@ -22,7 +20,6 @@ import {
   Card,
   Col,
   DatePicker,
-  Descriptions,
   Form,
   Input,
   InputNumber,
@@ -31,7 +28,6 @@ import {
   Row,
   Segmented,
   Space,
-  Statistic,
   Switch,
   Table,
   Tabs,
@@ -49,7 +45,6 @@ import {
   deletePlayerAlias,
   deleteSeason,
   fetchFactions,
-  fetchKnowledgeStatus,
   fetchLords,
   fetchPlayerAliases,
   fetchPublicPlayerOptions,
@@ -57,7 +52,6 @@ import {
   importPlayerAliasLedger,
   mergeExecute,
   mergePreview,
-  rebuildKnowledge,
   setCurrentSeason,
   setFactionEnabled,
   setLordEnabled,
@@ -68,7 +62,6 @@ import type {
   AdminFaction,
   AdminLord,
   AdminSeason,
-  KnowledgeStatus,
   MergePreview,
   PlayerAlias,
 } from "../types";
@@ -99,7 +92,6 @@ export function DimensionsAdminPage() {
           { key: "lords", label: "棋手目录", children: <LordsTab /> },
           { key: "factions", label: "禁用阵营", children: <FactionsTab /> },
           { key: "aliases", label: "选手映射", children: <PlayerAliasTab /> },
-          { key: "knowledge", label: "问数知识库", children: <KnowledgeTab /> },
         ]}
       />
     </Card>
@@ -1069,235 +1061,6 @@ function PlayerAliasTab() {
           )}
         </Space>
       </Modal>
-    </Space>
-  );
-}
-
-// ==================== 问数知识库页签（二期） ====================
-
-function KnowledgeTab() {
-  const { message, modal } = AntdApp.useApp();
-  const [status, setStatus] = useState<KnowledgeStatus | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [rebuilding, setRebuilding] = useState(false);
-
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      setStatus(await fetchKnowledgeStatus());
-    } catch (error) {
-      message.error(error instanceof Error ? error.message : "状态加载失败");
-    } finally {
-      setLoading(false);
-    }
-  }, [message]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
-
-  const handleRebuild = async () => {
-    setRebuilding(true);
-    try {
-      await rebuildKnowledge();
-      message.success("全量重建已开始，稍后刷新查看结果");
-      // 重建在后台执行，隔几秒轮询一次状态
-      setTimeout(() => void load(), 4000);
-    } catch (error) {
-      message.error(error instanceof Error ? error.message : "触发失败");
-    } finally {
-      setRebuilding(false);
-    }
-  };
-
-  const fmtTime = (value: number | null) =>
-    value ? new Date(value * 1000).toLocaleString("zh-CN") : "—";
-
-  return (
-    <Space direction="vertical" size={16} style={{ width: "100%" }}>
-      <Row gutter={[12, 12]} align="middle">
-        <Col flex="auto">
-          <Text type="secondary">
-            AI 问数依赖的三处知识库存储的当前规模与健康状态。维表结构或指标口径
-            变更后需全量重建（重建期间问数召回短暂不完整）。
-          </Text>
-        </Col>
-        <Col>
-          <Button
-            icon={<ReloadOutlined />}
-            loading={loading}
-            onClick={() => void load()}
-          >
-            刷新状态
-          </Button>
-        </Col>
-        <Col>
-          <Button
-            type="primary"
-            danger
-            icon={<CloudUploadOutlined />}
-            loading={rebuilding || (status?.rebuild.running ?? false)}
-            disabled={status?.rebuild.running ?? false}
-            onClick={() =>
-              modal.confirm({
-                title: "确认全量重建问数知识库？",
-                content:
-                  "会清空并重建 Meta 元数据、Qdrant 向量与 ES 值域索引，" +
-                  "期间 AI 问数召回短暂不完整，通常需要数秒到数十秒。",
-                okText: "确认重建",
-                okButtonProps: { danger: true },
-                cancelText: "取消",
-                onOk: () => void handleRebuild(),
-              })
-            }
-          >
-            全量同步元数据知识库
-          </Button>
-        </Col>
-      </Row>
-
-      {status && (
-        <>
-          <Row gutter={16}>
-            <Col span={8}>
-              <Card size="small">
-                <Statistic
-                  title={
-                    <Space size={6}>
-                      Meta MySQL
-                      <Tag color={status.meta_mysql.ok ? "green" : "red"}>
-                        {status.meta_mysql.ok ? "正常" : "不可达"}
-                      </Tag>
-                    </Space>
-                  }
-                  value={status.meta_mysql.tables}
-                  suffix="张表"
-                />
-                <Text type="secondary" style={{ fontSize: 12 }}>
-                  {status.meta_mysql.columns} 个字段 ｜{" "}
-                  {status.meta_mysql.metrics} 个指标
-                </Text>
-              </Card>
-            </Col>
-            <Col span={8}>
-              <Card size="small">
-                <Statistic
-                  title={
-                    <Space size={6}>
-                      Qdrant 向量库
-                      <Tag color={status.qdrant.ok ? "green" : "red"}>
-                        {status.qdrant.ok ? "正常" : "不可达"}
-                      </Tag>
-                    </Space>
-                  }
-                  value={status.qdrant.column_points ?? "—"}
-                  suffix="个字段向量"
-                />
-                <Text type="secondary" style={{ fontSize: 12 }}>
-                  {status.qdrant.metric_points ?? "—"} 个指标向量
-                </Text>
-              </Card>
-            </Col>
-            <Col span={8}>
-              <Card size="small">
-                <Statistic
-                  title={
-                    <Space size={6}>
-                      Elasticsearch 值域
-                      <Tag color={status.elasticsearch.ok ? "green" : "red"}>
-                        {status.elasticsearch.ok ? "正常" : "不可达"}
-                      </Tag>
-                    </Space>
-                  }
-                  value={status.elasticsearch.value_documents ?? "—"}
-                  suffix="条取值词条"
-                />
-              </Card>
-            </Col>
-          </Row>
-
-          {status.metric_catalog.length > 0 && (
-            <Card size="small" title="核心指标口径（meta_config.yaml 只读浏览）">
-              <Table
-                size="small"
-                rowKey="name"
-                pagination={false}
-                dataSource={status.metric_catalog}
-                columns={[
-                  { title: "指标", dataIndex: "name", width: 110 },
-                  { title: "口径说明", dataIndex: "description", ellipsis: true },
-                  {
-                    title: "问法别名",
-                    dataIndex: "alias",
-                    width: 320,
-                    render: (aliases: string[]) => (
-                      <Space size={4} wrap>
-                        {aliases.map((alias) => (
-                          <Tag key={alias} style={{ marginInlineEnd: 0 }}>
-                            {alias}
-                          </Tag>
-                        ))}
-                      </Space>
-                    ),
-                  },
-                ]}
-              />
-            </Card>
-          )}
-
-          <Card size="small" title="最近一次全量重建">
-            <Descriptions
-              size="small"
-              column={2}
-              items={[
-                {
-                  key: "running",
-                  label: "状态",
-                  children: status.rebuild.running ? (
-                    <Tag color="processing">执行中</Tag>
-                  ) : status.rebuild.last_error ? (
-                    <Tag color="red">失败</Tag>
-                  ) : status.rebuild.last_finished_at ? (
-                    <Tag color="green">已完成</Tag>
-                  ) : (
-                    <Tag>从未执行</Tag>
-                  ),
-                },
-                {
-                  key: "by",
-                  label: "触发人",
-                  children: status.rebuild.last_triggered_by || "—",
-                },
-                {
-                  key: "start",
-                  label: "开始时间",
-                  children: fmtTime(status.rebuild.last_started_at),
-                },
-                {
-                  key: "duration",
-                  label: "耗时",
-                  children: status.rebuild.last_duration_seconds
-                    ? `${status.rebuild.last_duration_seconds}s`
-                    : "—",
-                },
-                ...(status.rebuild.last_error
-                  ? [
-                      {
-                        key: "error",
-                        label: "失败原因",
-                        children: (
-                          <Text type="danger" style={{ fontSize: 12 }}>
-                            {status.rebuild.last_error}
-                          </Text>
-                        ),
-                      },
-                    ]
-                  : []),
-              ]}
-            />
-          </Card>
-        </>
-      )}
     </Space>
   );
 }

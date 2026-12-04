@@ -9,15 +9,8 @@ logging:
     enable: true
     level: INFO
 
-# 账号名与口令全部来自 .env（DB_META_USER / DB_META_PASSWORD 等），
+# 账号名与口令全部来自 .env（DW_READONLY_USER / ADMIN_RW_USER 等），
 # 与 docker/mysql/z_admin_security.sh 的建号来源保持同源；未在 .env 配置时使用缺省名
-db_meta:
-  host: 127.0.0.1
-  port: 3306
-  user: ${oc.env:DB_META_USER,didilili}
-  password: ${oc.env:DB_META_PASSWORD}
-  database: meta
-
 # 前台只读池：仅使用最小权限只读账号（缺省 dw_readonly），数据库引擎层物理杜绝写操作
 db_dw:
   host: 127.0.0.1
@@ -40,16 +33,6 @@ db_admin_dw:
   user: ${oc.env:ADMIN_RW_USER,admin_rw}
   password: ${oc.env:ADMIN_RW_PASSWORD}
   database: dw
-
-qdrant:
-  host: 127.0.0.1
-  port: 6333
-  embedding_size: 1024
-
-embedding:
-  host: 127.0.0.1
-  port: 8081
-  model: BAAI/bge-large-zh-v1.5
 
 es:
   host: 127.0.0.1

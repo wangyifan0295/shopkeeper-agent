@@ -1,23 +1,20 @@
 /**
  * 侧栏导航组件（PC 桌面端）
- * 工作台外壳：品牌字标 + 6 大核心视图导航 + 对话专属新会话按钮 + 底部实时联动数仓概况区。
+ * 工作台外壳：品牌字标 + 5 大核心视图导航 + 底部实时联动数仓概况区。
  */
 import {
   BarChart3,
   Crown,
-  MessagesSquare,
   Swords,
   Target,
   Users,
   type LucideIcon,
 } from "lucide-react";
 import { cn, formatSeasonLabel } from "../lib/format";
-import type { ChatSession } from "../hooks/useChatSession";
 import type { StatsOverview } from "../types/stats";
 import type { AppView, NavView } from "../types/view";
 
 const NAV_ITEMS: Array<{ view: NavView; label: string; icon: LucideIcon }> = [
-  { view: "chat", label: "对话", icon: MessagesSquare },
   { view: "dashboard", label: "数据大盘", icon: BarChart3 },
   { view: "predict", label: "胜率预测", icon: Target },
   { view: "players", label: "选手榜", icon: Users },
@@ -29,7 +26,6 @@ type SidebarProps = {
   view: AppView;
   season: string;
   onNavigate: (view: NavView) => void;
-  chat: ChatSession;
   overview: StatsOverview | null;
 };
 
@@ -37,7 +33,6 @@ export function Sidebar({
   view,
   season,
   onNavigate,
-  chat,
   overview,
 }: SidebarProps) {
   const isActive = (item: NavView) => view === item;
@@ -79,19 +74,6 @@ export function Sidebar({
             );
           })}
         </nav>
-
-        {view === "chat" && (
-          <section className="px-1">
-            <button
-              type="button"
-              onClick={chat.clearConversation}
-              disabled={chat.isStreaming}
-              className="btn btn-primary w-full"
-            >
-              新会话
-            </button>
-          </section>
-        )}
       </div>
 
       {overview && (

@@ -12,7 +12,6 @@ import type {
   AdminMatch,
   AdminMatchPage,
   AdminSeason,
-  KnowledgeStatus,
   MatchPayload,
   MergePreview,
   PlayerAlias,
@@ -392,16 +391,6 @@ export async function ignoreStaging(
     match_ids: matchIds,
     ignored,
   });
-}
-
-// ==================== 问数知识库运维（二期） ====================
-
-export async function fetchKnowledgeStatus(): Promise<KnowledgeStatus> {
-  return adminFetch("GET", "/knowledge/status");
-}
-
-export async function rebuildKnowledge(): Promise<{ message: string }> {
-  return adminFetch("POST", "/knowledge/rebuild");
 }
 
 // ==================== 复用的公开只读接口 ====================

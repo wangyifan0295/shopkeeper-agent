@@ -15,7 +15,6 @@ from slowapi.errors import RateLimitExceeded
 from app.api.admin_dependencies import limiter
 from app.api.lifespan import lifespan
 from app.api.routers.admin_router import admin_auth_router, admin_router
-from app.api.routers.agui_router import agui_router
 from app.api.routers.predict_router import predict_router
 from app.api.routers.stats_router import stats_router
 from app.core.context import request_id_ctx_var
@@ -36,10 +35,7 @@ async def rate_limit_exceeded_handler(request: Request, exc: RateLimitExceeded):
 app.add_exception_handler(RateLimitExceeded, rate_limit_exceeded_handler)
 
 
-# 把 AG-UI 协议查询路由注册进应用；没有挂载时，/docs 和真实 HTTP 请求都访问不到该接口
-app.include_router(agui_router)
-
-# 数据统计只读路由：选手榜 / 选手详情 / 棋手榜，不走 LLM 问数链路
+# 把各业务模块的路由挂到应用上；没有挂载时 /docs 和真实请求都访问不到接口
 app.include_router(stats_router)
 
 # 胜率预测路由：OpenSkill + Plackett-Luce 概率预测与可选 AI 赛前点评

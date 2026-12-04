@@ -23,7 +23,6 @@ from app.api.admin_dependencies import (
     get_admin_audit_repository,
     get_admin_dw_service,
     get_admin_ingest_service,
-    get_admin_knowledge_service,
     limiter,
     require_admin,
 )
@@ -38,7 +37,6 @@ from app.services.admin_auth_service import (
 )
 from app.services.admin_dw_service import AdminDWService
 from app.services.admin_ingest_service import AdminIngestService
-from app.services.admin_knowledge_service import AdminKnowledgeService
 
 # 认证路由独立挂载：login 不走 require_admin 守卫，logout / me 需要
 admin_auth_router = APIRouter(tags=["admin-auth"])
@@ -730,40 +728,3 @@ async def ingest_ignore_handler(
         payload.ignored,
         auth,
     )
-
-
-# ==================== 问数知识库运维（二期） ====================
-
-
-@admin_router.get("/knowledge/status")
-async def knowledge_status_handler(
-    service: Annotated[AdminKnowledgeService, Depends(get_admin_knowledge_service)],
-):
-    """Meta MySQL / Qdrant / ES 三库索引规模与健康状态概览"""
-    return await service.get_status()
-
-
-@admin_router.post("/knowledge/rebuild")
-async def knowledge_rebuild_handler(
-    auth: AdminAuthDep,
-    service: Annotated[AdminKnowledgeService, Depends(get_admin_knowledge_service)],
-    audit_repository: Annotated[
-        AdminAuditRepository, Depends(get_admin_audit_repository)
-    ],
-):
-    """异步触发元数据知识库全量重建（互斥锁 + 冷却窗口保护）"""
-    result = await service.trigger_rebuild(auth)
-    try:
-        await audit_repository.write_log_now(
-            request_id=str(request_id_ctx_var.get()),
-            actor=auth.username,
-            action="knowledge.rebuild",
-            target_type="knowledge",
-            target_id="all",
-            summary="触发 AI 问数知识库全量重建（Meta / Qdrant / ES）",
-            after=result.get("state"),
-            ip_address=auth.ip,
-        )
-    except Exception:
-        logger.exception("知识库重建审计日志写入失败")
-    return result

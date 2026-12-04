@@ -203,38 +203,3 @@ export type MergePreview = {
   conflict_matches: { match_id: string; match_date: string }[];
   has_conflict: boolean;
 };
-
-/** 知识库三库状态概览 */
-export type KnowledgeStatus = {
-  all_ok: boolean;
-  meta_mysql: {
-    ok: boolean;
-    tables: number;
-    columns: number;
-    metrics: number;
-    error?: string | null;
-  };
-  qdrant: {
-    ok: boolean;
-    column_points: number | null;
-    metric_points: number | null;
-  };
-  elasticsearch: {
-    ok: boolean;
-    value_documents: number | null;
-  };
-  /** meta_config.yaml 中的指标口径只读浏览 */
-  metric_catalog: {
-    name: string;
-    description: string;
-    alias: string[];
-  }[];
-  rebuild: {
-    running: boolean;
-    last_started_at: number | null;
-    last_finished_at: number | null;
-    last_duration_seconds: number | null;
-    last_error: string | null;
-    last_triggered_by: string;
-  };
-};

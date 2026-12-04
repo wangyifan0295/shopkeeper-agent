@@ -1,16 +1,15 @@
 /**
  * 前端应用主组件
  * 多功能工作台外壳：左侧导航（含 S1 / S2 / 全部三段式全局赛季切换）
- * + 主区 6 个常驻视图（对话 / 数据大盘 / 胜率预测 / 选手榜 / 棋手榜 / 对局记录）
+ * + 主区 5 个常驻视图（数据大盘 / 胜率预测 / 选手榜 / 棋手榜 / 对局记录）
  * + 互斥右侧抽屉（选手详情 / 棋手详情，切换赛季时原地无感刷新）。
  * 使用 URL Hash 同步视图、赛季、筛选与抽屉参数，支持刷新保持与前进/后退。
  */
-import { BarChart3, Crown, MessagesSquare, Swords, Target, Users } from "lucide-react";
+import { BarChart3, Crown, Swords, Target, Users } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { SeasonSwitcher } from "./components/SeasonSwitcher";
 import { Sidebar } from "./components/Sidebar";
 import { ThemeSwitcher } from "./components/ThemeSwitcher";
-import { ChatView } from "./views/ChatView";
 import { DashboardView } from "./views/DashboardView";
 import { LordDetailDrawer } from "./views/LordDetailView";
 import { LordsView } from "./views/LordsView";
@@ -18,7 +17,6 @@ import { MatchesView } from "./views/MatchesView";
 import { PlayerDetailDrawer } from "./views/PlayerDetailView";
 import { PlayersView } from "./views/PlayersView";
 import { PredictView } from "./views/PredictView";
-import { useChatSession } from "./hooks/useChatSession";
 import { useTheme } from "./hooks/useTheme";
 import { cn, normalizeSeason } from "./lib/format";
 import { fetchOverview, fetchSeasons } from "./lib/statsApi";
@@ -28,7 +26,6 @@ import type { NavView } from "./types/view";
 const SEASON_STORAGE_KEY = "workbench-season";
 
 const NAV_ITEMS: Array<{ view: NavView; label: string; icon: typeof Users }> = [
-  { view: "chat", label: "对话", icon: MessagesSquare },
   { view: "dashboard", label: "大盘", icon: BarChart3 },
   { view: "predict", label: "预测", icon: Target },
   { view: "players", label: "选手榜", icon: Users },
@@ -171,7 +168,7 @@ function parseHash(rawHash: string): RouteState {
     };
   }
   return {
-    view: "chat",
+    view: "dashboard",
     season,
     hasExplicitSeason,
     drawer,
@@ -216,7 +213,6 @@ export default function App() {
     initialRoute.matchesPresetFaction,
   );
   const [overview, setOverview] = useState<StatsOverview | null>(null);
-  const chat = useChatSession(season);
   const { theme, setTheme } = useTheme();
 
   // 拉取赛季列表与默认当前赛季
@@ -431,14 +427,10 @@ export default function App() {
         view={view}
         season={season}
         onNavigate={navigate}
-        chat={chat}
         overview={overview}
       />
 
       <div className="theme-atmosphere flex min-h-0 min-w-0 flex-col">
-        {view === "chat" && (
-          <ChatView chat={chat} season={season} headerExtra={desktopHeaderControls} />
-        )}
         {view === "dashboard" && (
           <DashboardView
             season={season}

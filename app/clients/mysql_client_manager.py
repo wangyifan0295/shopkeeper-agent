@@ -1,8 +1,8 @@
 """
 MySQL 客户端管理器
 
-统一创建和管理项目中的异步 MySQL 客户端，当前项目会同时连接两套 MySQL
-一套是保存结构化元数据的 meta 数据库，一套是模拟教学数仓的 dw 数据库
+统一创建和管理项目中的异步 MySQL 客户端，当前项目会同时连接多套 MySQL：
+前台只读的 dw 数仓、管理端读写 dw 与独立审计库 admin
 模块对外提供可复用的客户端管理器和 session 工厂
 方便脚本入口 服务层和仓储层按统一方式访问数据库
 """
@@ -53,14 +53,10 @@ class MySQLClientManager:
         await self.engine.dispose()
 
 
-# 一套连元数据库，一套连数仓模拟库
-# 后续由不同 repository 按职责分别使用
-meta_mysql_client_manager = MySQLClientManager(app_config.db_meta)
-# 前台数仓池：dw_readonly 最小权限只读账号，物理杜绝写操作
-dw_mysql_client_manager = MySQLClientManager(app_config.db_dw)
-
+# 前台数仓池：最小权限只读账号，物理杜绝写操作（统计/预测链路共用）
 # 管理端专用读写池：仅注入给 /api/admin/* 路由与数据导入脚本
 # admin_dw 连 dw 数仓负责维表与对局增删改，admin 连独立审计库负责审计日志
+dw_mysql_client_manager = MySQLClientManager(app_config.db_dw)
 admin_dw_mysql_client_manager = MySQLClientManager(app_config.db_admin_dw)
 admin_mysql_client_manager = MySQLClientManager(app_config.db_admin)
 

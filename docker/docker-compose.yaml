@@ -5,7 +5,7 @@ services:
     restart: unless-stopped
     # 口令与账号名全部来自项目根 .env（由 env_file 注入容器环境）：
     # MYSQL_ROOT_PASSWORD 供 MySQL 官方入口在首次建卷时设置 root；
-    # 三个业务账号由 mysql/z_admin_security.sh 在首启末尾统一创建。
+    # 两个业务账号由 mysql/z_admin_security.sh 在首启末尾统一创建。
     # compose 内不出现任何口令；管理端登录配置在 .env.admin（含 $ 的
     # Argon2 哈希），只被后端进程读取，绝不进容器——避免 compose 的
     # env_file $ 插值把哈希错误展开
@@ -47,31 +47,6 @@ services:
     depends_on:
       - elasticsearch
 
-  qdrant:
-    image: qdrant/qdrant:v1.16
-    container_name: qdrant
-    restart: unless-stopped
-    ports:
-      - "127.0.0.1:6333:6333" # HTTP
-      - "127.0.0.1:6334:6334" # gRPC
-    volumes:
-      - qdrant_data:/qdrant/storage
-
-  embedding:
-    image: ghcr.io/huggingface/text-embeddings-inference:cpu-1.8
-    platform: linux/amd64
-    container_name: embedding
-    restart: unless-stopped
-    ports:
-      - "127.0.0.1:8081:80"
-    environment:
-      MODEL_ID: /models/bge-large-zh-v1.5
-      MAX_CONCURRENT_REQUESTS: "16"
-      MAX_BATCH_TOKENS: "16384"
-    volumes:
-      - ./embedding/bge-large-zh-v1.5:/models/bge-large-zh-v1.5
-
 volumes:
   mysql_data:
   es_data:
-  qdrant_data:

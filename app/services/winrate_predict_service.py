@@ -22,7 +22,7 @@ from typing import Any
 
 import numpy as np
 
-from app.agent.llm import llm
+from app.core.llm import llm
 from app.repositories.mysql.dw.dw_predict_repository import DWPredictRepository
 
 # 底层 17 维有序特征索引说明（供双头按各自关注维度掩码取用）

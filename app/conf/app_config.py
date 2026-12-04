@@ -3,7 +3,7 @@
 
 定义 conf/app_config.yaml 在程序中的结构化配置对象
 项目启动后会在这里一次性完成配置文件加载和类型化转换，其他模块只需要导入 app_config
-就可以按属性方式读取日志 MySQL Qdrant Embedding Elasticsearch 和 LLM 配置
+就可以按属性方式读取日志 MySQL Elasticsearch 和 LLM 配置
 """
 
 from dataclasses import dataclass
@@ -52,24 +52,6 @@ class DBConfig:
 
 
 @dataclass
-class QdrantConfig:
-    """Qdrant 连接与向量维度配置"""
-
-    host: str
-    port: int
-    embedding_size: int
-
-
-@dataclass
-class EmbeddingConfig:
-    """Embedding 服务配置"""
-
-    host: str
-    port: int
-    model: str
-
-
-@dataclass
 class ESConfig:
     """Elasticsearch 配置"""
 
@@ -92,12 +74,9 @@ class AppConfig:
     """项目级总配置入口"""
 
     logging: LoggingConfig
-    db_meta: DBConfig
     db_dw: DBConfig
     db_admin: DBConfig
     db_admin_dw: DBConfig
-    qdrant: QdrantConfig
-    embedding: EmbeddingConfig
     es: ESConfig
     llm: LLMConfig
 

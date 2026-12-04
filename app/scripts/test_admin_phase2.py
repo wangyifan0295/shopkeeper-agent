@@ -26,7 +26,6 @@ from app.repositories.mysql.admin.admin_ingest_repository import (
 )
 from app.services.admin_dw_service import AdminAuthContext, AdminDWService
 from app.services.admin_ingest_service import MAX_MATCH_ID_LENGTH, AdminIngestService
-from app.services.admin_knowledge_service import AdminKnowledgeService
 from app.services.foxminer_client import FoxminerClientError
 
 
@@ -415,34 +414,6 @@ class AdminPhase2UnitTests(unittest.IsolatedAsyncioTestCase):
         ok = await service.restore_audit_log(11, self.auth, bg)
         self.assertTrue(ok["restored"])
         self.assertEqual(dw_repo.matches["m3"]["players"][0]["player_name"], "Q1")
-
-    async def test_knowledge_rebuild_mutex_prevents_concurrent_runs(self) -> None:
-        """并发触发知识库重建时，仅第一个请求抢锁执行，第二个必须 409"""
-        started = asyncio.Event()
-        release = asyncio.Event()
-        runs = 0
-
-        async def _runner() -> dict:
-            nonlocal runs
-            runs += 1
-            started.set()
-            await release.wait()
-            return {"ok": True}
-
-        service = AdminKnowledgeService(rebuild_runner=_runner)
-        res1 = await service.trigger_rebuild(self.auth)
-        self.assertTrue(res1["state"]["running"])
-        await started.wait()
-
-        with self.assertRaises(HTTPException) as ctx:
-            await service.trigger_rebuild(self.auth)
-        self.assertEqual(ctx.exception.status_code, 409)
-
-        release.set()
-        if service._rebuild_task:
-            await service._rebuild_task
-        self.assertEqual(runs, 1)
-        self.assertFalse(service.state.running)
 
 
 if __name__ == "__main__":

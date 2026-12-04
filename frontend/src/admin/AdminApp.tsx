@@ -72,7 +72,7 @@ const MENU_ITEMS: {
   {
     key: "dimensions",
     label: "维表配置",
-    subtitle: "赛季窗口、棋手目录、禁用阵营、选手映射与问数知识库运维",
+    subtitle: "赛季窗口、棋手目录、禁用阵营与选手映射",
     icon: <SettingOutlined />,
   },
   {
