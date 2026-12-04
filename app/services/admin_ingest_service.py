@@ -20,11 +20,10 @@ import asyncio
 from dataclasses import dataclass
 from typing import Any
 
-from fastapi import BackgroundTasks, HTTPException
+from fastapi import HTTPException
 
 from app.core.context import request_id_ctx_var
 from app.core.log import logger
-from app.repositories.es.value_es_repository import ValueESRepository
 from app.repositories.mysql.admin.admin_audit_repository import AdminAuditRepository
 from app.repositories.mysql.admin.admin_ingest_repository import (
     NAME_RESOLUTION_WARNINGS,
@@ -34,10 +33,7 @@ from app.repositories.mysql.admin.admin_ingest_repository import (
 )
 from app.repositories.mysql.dw.dw_admin_repository import DWAdminRepository
 from app.services.admin_dw_service import (
-    COLUMN_PLAYER_LORD,
-    COLUMN_PLAYER_NAME,
     AdminAuthContext,
-    schedule_es_sync,
     validate_match_refs,
 )
 from app.services.foxminer_client import FoxminerClient, FoxminerClientError, build_name_index
@@ -83,12 +79,10 @@ class AdminIngestService:
         dw_repository: DWAdminRepository,
         ingest_repository: AdminIngestRepository,
         audit_repository: AdminAuditRepository,
-        value_es_repository: ValueESRepository,
     ):
         self.repository = dw_repository
         self.ingest_repository = ingest_repository
         self.audit_repository = audit_repository
-        self.value_es_repository = value_es_repository
         # 互斥锁挂类属性而非实例：服务依赖按请求级仓储装配（每请求新实例），
         # 若放实例上并发请求会各持一把新锁导致互斥失效
         self._fetch_lock = AdminIngestService.fetch_lock
@@ -122,11 +116,6 @@ class AdminIngestService:
             )
         except Exception:
             logger.exception(f"采集审计日志写入失败：{action}")
-
-    def _schedule_es_sync(
-        self, background_tasks: BackgroundTasks, values_by_column: dict[str, set[str]]
-    ) -> None:
-        schedule_es_sync(background_tasks, self.value_es_repository, values_by_column)
 
     # ==================== 一键检查更新（拉取） ====================
 
@@ -445,7 +434,6 @@ class AdminIngestService:
         self,
         match_ids: list[str],
         auth: AdminAuthContext,
-        background_tasks: BackgroundTasks,
     ) -> dict:
         """
         勾选场次单事务批量入库。
@@ -511,21 +499,6 @@ class AdminIngestService:
                 auth=auth,
             )
 
-        self._schedule_es_sync(
-            background_tasks,
-            {
-                COLUMN_PLAYER_NAME: {
-                    seat["player_name"]
-                    for staging in staging_rows
-                    for seat in staging["seats"]
-                },
-                COLUMN_PLAYER_LORD: {
-                    seat["lord_name"]
-                    for staging in staging_rows
-                    for seat in staging["seats"]
-                },
-            },
-        )
         winrate_predict_service.invalidate_cache()
         await self._write_audit(
             action="ingest.commit",

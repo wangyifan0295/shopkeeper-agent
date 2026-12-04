@@ -14,7 +14,7 @@
 from datetime import date, datetime
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -267,12 +267,11 @@ async def list_seasons_handler(
 @admin_router.post("/seasons")
 async def create_season_handler(
     payload: SeasonCreateRequest,
-    background_tasks: BackgroundTasks,
     auth: AdminAuthDep,
     service: Annotated[AdminDWService, Depends(get_admin_dw_service)],
 ):
     """新增赛季（编码格式与时间窗口已在请求体校验）"""
-    return await service.create_season(payload.model_dump(), auth, background_tasks)
+    return await service.create_season(payload.model_dump(), auth)
 
 
 @admin_router.put("/seasons/{code}")
@@ -320,12 +319,11 @@ async def list_lords_handler(
 @admin_router.post("/lords")
 async def create_lord_handler(
     payload: NameCreateRequest,
-    background_tasks: BackgroundTasks,
     auth: AdminAuthDep,
     service: Annotated[AdminDWService, Depends(get_admin_dw_service)],
 ):
     """新增棋手"""
-    return await service.create_lord(payload.name.strip(), auth, background_tasks)
+    return await service.create_lord(payload.name.strip(), auth)
 
 
 @admin_router.patch("/lords/{name}")
@@ -363,12 +361,11 @@ async def list_factions_handler(
 @admin_router.post("/factions")
 async def create_faction_handler(
     payload: NameCreateRequest,
-    background_tasks: BackgroundTasks,
     auth: AdminAuthDep,
     service: Annotated[AdminDWService, Depends(get_admin_dw_service)],
 ):
     """新增阵营"""
-    return await service.create_faction(payload.name.strip(), auth, background_tasks)
+    return await service.create_faction(payload.name.strip(), auth)
 
 
 @admin_router.patch("/factions/{name}")
@@ -430,25 +427,23 @@ async def get_match_handler(
 @admin_router.post("/matches")
 async def create_match_handler(
     payload: MatchCreateRequest,
-    background_tasks: BackgroundTasks,
     auth: AdminAuthDep,
     service: Annotated[AdminDWService, Depends(get_admin_dw_service)],
 ):
     """新增一场 6 人对局（主从两张表同一事务写入）"""
-    return await service.create_match(payload.model_dump(), auth, background_tasks)
+    return await service.create_match(payload.model_dump(), auth)
 
 
 @admin_router.put("/matches/{match_id}")
 async def update_match_handler(
     match_id: str,
     payload: MatchUpdateRequest,
-    background_tasks: BackgroundTasks,
     auth: AdminAuthDep,
     service: Annotated[AdminDWService, Depends(get_admin_dw_service)],
 ):
     """编辑对局与 6 人席位明细（主键不可改，事务内覆盖明细并记快照）"""
     return await service.update_match(
-        match_id, payload.model_dump(), auth, background_tasks
+        match_id, payload.model_dump(), auth,
     )
 
 
@@ -492,16 +487,6 @@ async def list_audit_actions_handler(
     return {"actions": await service.list_audit_actions()}
 
 
-@admin_router.post("/system/refresh-cache")
-async def refresh_cache_handler(
-    background_tasks: BackgroundTasks,
-    auth: AdminAuthDep,
-    service: Annotated[AdminDWService, Depends(get_admin_dw_service)],
-):
-    """手动清空胜率预测缓存并触发一次 ES 值域增量对齐"""
-    return await service.refresh_cache(auth, background_tasks)
-
-
 # ==================== 选手曾用名映射（二期） ====================
 
 
@@ -531,7 +516,6 @@ async def list_player_aliases_handler(
 @admin_router.post("/player-aliases")
 async def upsert_player_alias_handler(
     payload: AliasUpsertRequest,
-    background_tasks: BackgroundTasks,
     auth: AdminAuthDep,
     service: Annotated[AdminDWService, Depends(get_admin_dw_service)],
 ):
@@ -541,18 +525,16 @@ async def upsert_player_alias_handler(
         payload.canonical_name.strip(),
         payload.note.strip(),
         auth,
-        background_tasks,
     )
 
 
 @admin_router.post("/player-aliases/import")
 async def import_player_aliases_handler(
-    background_tasks: BackgroundTasks,
     auth: AdminAuthDep,
     service: Annotated[AdminDWService, Depends(get_admin_dw_service)],
 ):
     """一次性导入本地存量账本 canonical-renames.json 的映射规则"""
-    return await service.import_player_alias_ledger(auth, background_tasks)
+    return await service.import_player_alias_ledger(auth)
 
 
 @admin_router.delete("/player-aliases/{alias_name}")
@@ -592,7 +574,6 @@ async def merge_players_preview_handler(
 @admin_router.post("/players/merge")
 async def merge_players_handler(
     payload: MergeRequest,
-    background_tasks: BackgroundTasks,
     auth: AdminAuthDep,
     service: Annotated[AdminDWService, Depends(get_admin_dw_service)],
 ):
@@ -601,7 +582,6 @@ async def merge_players_handler(
         payload.from_name.strip(),
         payload.to_name.strip(),
         auth,
-        background_tasks,
     )
 
 
@@ -611,12 +591,11 @@ async def merge_players_handler(
 @admin_router.post("/audit-logs/{log_id}/restore")
 async def restore_audit_log_handler(
     log_id: int,
-    background_tasks: BackgroundTasks,
     auth: AdminAuthDep,
     service: Annotated[AdminDWService, Depends(get_admin_dw_service)],
 ):
     """按指定审计流水的 before_json 事务级一键还原数据"""
-    return await service.restore_audit_log(log_id, auth, background_tasks)
+    return await service.restore_audit_log(log_id, auth)
 
 
 # ==================== 采集审核（二期） ====================
@@ -693,7 +672,6 @@ class IngestCommitRequest(BaseModel):
 @admin_router.post("/ingest/commit")
 async def ingest_commit_handler(
     payload: IngestCommitRequest,
-    background_tasks: BackgroundTasks,
     auth: AdminAuthDep,
     service: Annotated[AdminIngestService, Depends(get_admin_ingest_service)],
 ):
@@ -701,7 +679,6 @@ async def ingest_commit_handler(
     return await service.commit_matches(
         [mid.strip() for mid in payload.match_ids if mid.strip()],
         auth,
-        background_tasks,
     )
 
 

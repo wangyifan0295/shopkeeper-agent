@@ -34,11 +34,6 @@ db_admin_dw:
   password: ${oc.env:ADMIN_RW_PASSWORD}
   database: dw
 
-es:
-  host: 127.0.0.1
-  port: 9200
-  index_name: data_agent
-
 llm:
   model_name: glm-5.3
   api_key: ${oc.env:LLM_API_KEY}

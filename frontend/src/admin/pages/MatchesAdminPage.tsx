@@ -1,6 +1,6 @@
 /**
  * 对局管理页（管理台默认首页）
- * - 顶部筛选卡片：赛季 / 日期范围 / 禁用阵营 / 选手棋手搜索 / 一键重置 + 新增对局 + 刷新缓存
+ * - 顶部筛选卡片：赛季 / 日期范围 / 禁用阵营 / 选手棋手搜索 / 一键重置 + 新增对局
  * - 主体分页表格：对局编号、赛季、日期整点、禁用阵营、1~6 名战果徽章（直接显示选手与棋手）、编辑与删除
  * - 宽抽屉表单：日期 / 整点（自动联动生成标准编号）/ 赛季 / 禁用阵营 + 固定 6 行席位
  *   （选手 AutoComplete 历史补全与同场去重校验、棋手下拉、名次 1~6 实时去重校验）
@@ -8,7 +8,6 @@
 import {
   ClearOutlined,
   PlusOutlined,
-  ReloadOutlined,
   SearchOutlined,
 } from "@ant-design/icons";
 import {
@@ -42,7 +41,6 @@ import {
   fetchMatches,
   fetchPublicPlayerOptions,
   fetchPublicSeasons,
-  refreshSystemCache,
   updateMatch,
 } from "../adminApi";
 import type { AdminFaction, AdminLord, AdminMatch, AdminSeat } from "../types";
@@ -98,7 +96,6 @@ export function MatchesAdminPage() {
   const [total, setTotal] = useState(0);
   const [rows, setRows] = useState<AdminMatch[]>([]);
   const [loading, setLoading] = useState(false);
-  const [refreshing, setRefreshing] = useState(false);
 
   // 抽屉状态：editing 非空表示编辑既有对局
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -174,20 +171,6 @@ export function MatchesAdminPage() {
     setSearchInput("");
     setFilterSearch("");
     setPage(1);
-  };
-
-  const handleRefreshCache = async () => {
-    setRefreshing(true);
-    try {
-      const result = await refreshSystemCache();
-      message.success(result.message);
-      loadDictionaries();
-      void loadMatches();
-    } catch (error) {
-      message.error(error instanceof Error ? error.message : "缓存刷新失败");
-    } finally {
-      setRefreshing(false);
-    }
   };
 
   const openCreateDrawer = () => {
@@ -562,13 +545,6 @@ export function MatchesAdminPage() {
           )}
           <Col>
             <Space>
-              <Button
-                icon={<ReloadOutlined />}
-                onClick={() => void handleRefreshCache()}
-                loading={refreshing}
-              >
-                刷新预测与检索缓存
-              </Button>
               <Button
                 type="primary"
                 icon={<PlusOutlined />}

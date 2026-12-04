@@ -19,34 +19,5 @@ services:
     command: --character-set-server=utf8mb4
       --collation-server=utf8mb4_general_ci
 
-  elasticsearch:
-    build: ./elasticsearch
-    container_name: elasticsearch
-    restart: unless-stopped
-    environment:
-      discovery.type: single-node
-      xpack.security.enabled: "false"
-      # 小内存机限堆：本库只存字段取值域，默认 1G 堆纯属浪费（4G 服务器瘦身关键项）
-      ES_JAVA_OPTS: "-Xms512m -Xmx512m"
-    ports:
-      - "127.0.0.1:9200:9200"
-    volumes:
-      - es_data:/usr/share/elasticsearch/data
-  kibana:
-    # Kibana 只是人工浏览 ES 数据的图形界面，系统运行零依赖、常驻约 1G 内存。
-    # 挂到 full profile 后默认不启动；想用时：docker compose --profile full up -d kibana
-    profiles:
-      - full
-    image: kibana:8.19.10
-    container_name: kibana
-    restart: unless-stopped
-    environment:
-      ELASTICSEARCH_HOSTS: http://elasticsearch:9200
-    ports:
-      - "127.0.0.1:5601:5601"
-    depends_on:
-      - elasticsearch
-
 volumes:
   mysql_data:
-  es_data:

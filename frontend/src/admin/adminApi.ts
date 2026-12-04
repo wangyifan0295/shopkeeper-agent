@@ -272,13 +272,6 @@ export async function fetchAuditActions(): Promise<string[]> {
   return data.actions;
 }
 
-export async function refreshSystemCache(): Promise<{
-  message: string;
-  synced_values: Record<string, number>;
-}> {
-  return adminFetch("POST", "/system/refresh-cache");
-}
-
 // ==================== 选手曾用名映射（二期） ====================
 
 export async function fetchPlayerAliases(keyword = ""): Promise<PlayerAlias[]> {

@@ -3,7 +3,7 @@
 
 定义 conf/app_config.yaml 在程序中的结构化配置对象
 项目启动后会在这里一次性完成配置文件加载和类型化转换，其他模块只需要导入 app_config
-就可以按属性方式读取日志 MySQL Elasticsearch 和 LLM 配置
+就可以按属性方式读取日志 MySQL 和 LLM 配置
 """
 
 from dataclasses import dataclass
@@ -52,15 +52,6 @@ class DBConfig:
 
 
 @dataclass
-class ESConfig:
-    """Elasticsearch 配置"""
-
-    host: str
-    port: int
-    index_name: str
-
-
-@dataclass
 class LLMConfig:
     """大模型调用配置"""
 
@@ -77,7 +68,6 @@ class AppConfig:
     db_dw: DBConfig
     db_admin: DBConfig
     db_admin_dw: DBConfig
-    es: ESConfig
     llm: LLMConfig
 
 

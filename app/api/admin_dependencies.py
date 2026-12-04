@@ -14,14 +14,10 @@ from slowapi import Limiter
 from slowapi.util import get_remote_address
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.dependencies import (
-    get_value_es_repository as _public_value_es_repository,
-)
 from app.clients.mysql_client_manager import (
     admin_dw_mysql_client_manager,
     admin_mysql_client_manager,
 )
-from app.repositories.es.value_es_repository import ValueESRepository
 from app.repositories.mysql.admin.admin_alias_repository import AdminAliasRepository
 from app.repositories.mysql.admin.admin_audit_repository import AdminAuditRepository
 from app.repositories.mysql.admin.admin_ingest_repository import AdminIngestRepository
@@ -118,10 +114,6 @@ async def get_admin_dw_service(
     audit_repository: Annotated[
         AdminAuditRepository, Depends(get_admin_audit_repository)
     ],
-    value_es_repository: Annotated[
-        ValueESRepository,
-        Depends(_public_value_es_repository),
-    ],
     alias_repository: Annotated[
         AdminAliasRepository, Depends(get_admin_alias_repository)
     ],
@@ -129,11 +121,10 @@ async def get_admin_dw_service(
         AdminIngestRepository, Depends(get_admin_ingest_repository)
     ],
 ) -> AdminDWService:
-    """组装一次管理写操作所需的全链路服务（事务写库 + 审计 + ES 同步 + 映射 + 暂存联动）"""
+    """组装一次管理写操作所需的全链路服务（事务写库 + 审计 + 映射 + 暂存联动）"""
     return AdminDWService(
         dw_repository,
         audit_repository,
-        value_es_repository,
         alias_repository,
         ingest_repository,
     )
@@ -147,15 +138,10 @@ async def get_admin_ingest_service(
     audit_repository: Annotated[
         AdminAuditRepository, Depends(get_admin_audit_repository)
     ],
-    value_es_repository: Annotated[
-        ValueESRepository,
-        Depends(_public_value_es_repository),
-    ],
 ) -> AdminIngestService:
     """组装采集审核流水线（拉取 + 警告标记 + 暂存 + 批量入库）"""
     return AdminIngestService(
         dw_repository,
         ingest_repository,
         audit_repository,
-        value_es_repository,
     )

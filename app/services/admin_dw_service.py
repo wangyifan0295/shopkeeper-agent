@@ -7,20 +7,16 @@
    （跨库写入无法与业务事务共进退，采用尽力而为 + 显式错误日志）；
 3. 缓存即时失效：对局增删改与赛季切换提交后调用 invalidate_cache()，
    下一次预测请求自动毫秒级重训最新全量数据；
-4. ES 值域无感增量同步：新选手昵称 / 棋手 / 阵营 / 赛季通过
-   BackgroundTasks 幂等写入 ES 值域索引，不 drop_index，问数全程零中断。
 """
 
 import json
 from dataclasses import dataclass
 from typing import Any
 
-from fastapi import BackgroundTasks, HTTPException
+from fastapi import HTTPException
 
 from app.core.context import request_id_ctx_var
 from app.core.log import logger
-from app.entities.value_info import ValueInfo
-from app.repositories.es.value_es_repository import ValueESRepository
 from app.repositories.mysql.admin.admin_alias_repository import AdminAliasRepository
 from app.repositories.mysql.admin.admin_audit_repository import AdminAuditRepository
 from app.repositories.mysql.admin.admin_ingest_repository import (
@@ -28,26 +24,6 @@ from app.repositories.mysql.admin.admin_ingest_repository import (
 )
 from app.repositories.mysql.dw.dw_admin_repository import DWAdminRepository
 from app.services.winrate_predict_service import winrate_predict_service
-
-# 元数据配置里 sync=true 的字段，其取值需要同步进 ES 值域索引
-COLUMN_SEASON_CODE = "dim_season.season_code"
-COLUMN_FACTION_NAME = "dim_faction.faction_name"
-COLUMN_LORD_NAME = "dim_lord.lord_name"
-COLUMN_MATCH_SEASON = "fact_match.season"
-COLUMN_MATCH_BANNED = "fact_match.banned_faction"
-COLUMN_PLAYER_NAME = "fact_match_player.player_name"
-COLUMN_PLAYER_LORD = "fact_match_player.lord_name"
-
-# 全量值域对齐（refresh-cache 用）：7 个 sync 字段对应的库表列
-ALL_SYNC_COLUMNS: dict[str, tuple[str, str]] = {
-    COLUMN_SEASON_CODE: ("dim_season", "season_code"),
-    COLUMN_FACTION_NAME: ("dim_faction", "faction_name"),
-    COLUMN_LORD_NAME: ("dim_lord", "lord_name"),
-    COLUMN_MATCH_SEASON: ("fact_match", "season"),
-    COLUMN_MATCH_BANNED: ("fact_match", "banned_faction"),
-    COLUMN_PLAYER_NAME: ("fact_match_player", "player_name"),
-    COLUMN_PLAYER_LORD: ("fact_match_player", "lord_name"),
-}
 
 
 @dataclass
@@ -57,44 +33,6 @@ class AdminAuthContext:
     username: str
     csrf_token: str
     ip: str
-
-
-def es_payload_from_match(match: dict[str, Any]) -> dict[str, set[str]]:
-    """从一场对局提取需要同步进 ES 值域的字段取值"""
-    payload: dict[str, set[str]] = {
-        COLUMN_MATCH_SEASON: {str(match["season"])},
-        COLUMN_PLAYER_NAME: {str(p["player_name"]) for p in match["players"]},
-        COLUMN_PLAYER_LORD: {str(p["lord_name"]) for p in match["players"]},
-    }
-    if match.get("banned_faction"):
-        payload[COLUMN_MATCH_BANNED] = {str(match["banned_faction"])}
-    return payload
-
-
-def schedule_es_sync(
-    background_tasks: BackgroundTasks,
-    value_es_repository: ValueESRepository,
-    values_by_column: dict[str, set[str]],
-) -> None:
-    """值域有新增内容时排一次后台幂等同步（管理端服务与采集服务共用）"""
-    if not values_by_column:
-        return
-
-    async def _sync() -> None:
-        try:
-            await value_es_repository.ensure_index()
-            value_infos = [
-                ValueInfo(id=f"{column_id}.{value}", value=value, column_id=column_id)
-                for column_id, values in values_by_column.items()
-                for value in values
-                if value
-            ]
-            if value_infos:
-                await value_es_repository.index(value_infos)
-        except Exception:
-            logger.exception("ES 值域增量同步失败")
-
-    background_tasks.add_task(_sync)
 
 
 async def validate_match_refs(
@@ -126,13 +64,11 @@ class AdminDWService:
         self,
         dw_repository: DWAdminRepository,
         audit_repository: AdminAuditRepository,
-        value_es_repository: ValueESRepository,
         alias_repository: AdminAliasRepository | None = None,
         ingest_repository: "AdminIngestRepository | None" = None,
     ):
         self.repository = dw_repository
         self.audit_repository = audit_repository
-        self.value_es_repository = value_es_repository
         self.alias_repository = alias_repository
         # 映射规则变更后联动刷新待审核队列需要暂存仓储（无暂存场景可缺省）
         self.ingest_repository = ingest_repository
@@ -166,19 +102,6 @@ class AdminDWService:
         except Exception:
             logger.exception(f"审计日志写入失败：{action} {target_id}")
 
-    def _schedule_es_sync(
-        self,
-        background_tasks: BackgroundTasks,
-        values_by_column: dict[str, set[str]],
-    ) -> None:
-        """值域有新增内容时排一次后台幂等同步"""
-        schedule_es_sync(background_tasks, self.value_es_repository, values_by_column)
-
-    @staticmethod
-    def _es_payload_from_match(match: dict[str, Any]) -> dict[str, set[str]]:
-        """从一场对局提取需要同步进 ES 值域的字段取值"""
-        return es_payload_from_match(match)
-
     async def _recheck_pending_staging(self) -> None:
         """维表补录后复核待审队列中的未收录警告，尽力而为不阻断维表保存"""
         if self.ingest_repository is None:
@@ -208,7 +131,6 @@ class AdminDWService:
         self,
         payload: dict[str, Any],
         auth: AdminAuthContext,
-        background_tasks: BackgroundTasks,
     ) -> dict:
         code = payload["season_code"]
         async with self.repository.session.begin():
@@ -225,11 +147,8 @@ class AdminDWService:
             after=after,
             auth=auth,
         )
-        # 新赛季编码要能被 AI 问数立即检索到，并复核待审队列中的无归属赛季告警
+        # 复核待审队列中的无归属赛季告警
         await self._recheck_pending_staging()
-        self._schedule_es_sync(
-            background_tasks, {COLUMN_SEASON_CODE: {code}, COLUMN_MATCH_SEASON: {code}}
-        )
         return after
 
     async def update_season(
@@ -312,7 +231,7 @@ class AdminDWService:
         return await self.repository.list_lords()
 
     async def create_lord(
-        self, name: str, auth: AdminAuthContext, background_tasks: BackgroundTasks
+        self, name: str, auth: AdminAuthContext
     ) -> dict:
         async with self.repository.session.begin():
             if await self.repository.lord_exists(name):
@@ -328,11 +247,8 @@ class AdminDWService:
             after=after,
             auth=auth,
         )
-        # 新棋手要能被 AI 问数立即检索到，并自动消除待审队列中的未收录棋手告警
+        # 自动消除待审队列中的未收录棋手告警
         await self._recheck_pending_staging()
-        self._schedule_es_sync(
-            background_tasks, {COLUMN_LORD_NAME: {name}, COLUMN_PLAYER_LORD: {name}}
-        )
         return after
 
     async def set_lord_enabled(
@@ -386,7 +302,7 @@ class AdminDWService:
         return await self.repository.list_factions()
 
     async def create_faction(
-        self, name: str, auth: AdminAuthContext, background_tasks: BackgroundTasks
+        self, name: str, auth: AdminAuthContext
     ) -> dict:
         async with self.repository.session.begin():
             if await self.repository.faction_exists(name):
@@ -403,7 +319,6 @@ class AdminDWService:
             auth=auth,
         )
         await self._recheck_pending_staging()
-        self._schedule_es_sync(background_tasks, {COLUMN_FACTION_NAME: {name}})
         return after
 
     async def set_faction_enabled(
@@ -514,7 +429,6 @@ class AdminDWService:
         self,
         payload: dict[str, Any],
         auth: AdminAuthContext,
-        background_tasks: BackgroundTasks,
     ) -> dict:
         match_id = payload["match_id"].strip()
         async with self.repository.session.begin():
@@ -533,7 +447,6 @@ class AdminDWService:
             auth=auth,
         )
         winrate_predict_service.invalidate_cache()
-        self._schedule_es_sync(background_tasks, self._es_payload_from_match(after))
         return after
 
     async def update_match(
@@ -541,7 +454,6 @@ class AdminDWService:
         match_id: str,
         payload: dict[str, Any],
         auth: AdminAuthContext,
-        background_tasks: BackgroundTasks,
     ) -> dict:
         async with self.repository.session.begin():
             # 行锁读取原快照，防止并发编辑互相覆盖
@@ -565,7 +477,6 @@ class AdminDWService:
             auth=auth,
         )
         winrate_predict_service.invalidate_cache()
-        self._schedule_es_sync(background_tasks, self._es_payload_from_match(after))
         return after
 
     async def delete_match(self, match_id: str, auth: AdminAuthContext) -> dict:
@@ -609,39 +520,6 @@ class AdminDWService:
     async def list_audit_actions(self) -> list[str]:
         return await self.audit_repository.list_actions()
 
-    async def refresh_cache(
-        self, auth: AdminAuthContext, background_tasks: BackgroundTasks
-    ) -> dict:
-        """手动清空胜率预测缓存，并对 ES 值域做一次全量对齐（幂等 upsert）"""
-
-        # 逐列收集当前全量取值，交给后台任务幂等补齐 ES 值域索引
-        values_by_column: dict[str, set[str]] = {}
-        try:
-            for column_id, (table, column) in ALL_SYNC_COLUMNS.items():
-                values_by_column[column_id] = set(
-                    await self.repository.list_distinct_values(table, column)
-                )
-        except Exception:
-            logger.exception("refresh-cache 收集值域失败")
-            values_by_column = {}
-
-        winrate_predict_service.invalidate_cache()
-        self._schedule_es_sync(background_tasks, values_by_column)
-
-        await self._write_audit(
-            action="cache.refresh",
-            target_type="cache",
-            target_id="",
-            summary="手动刷新胜率预测缓存并触发 ES 值域增量对齐",
-            auth=auth,
-        )
-        return {
-            "message": "胜率预测缓存已清空，ES 值域增量对齐已在后台执行",
-            "synced_values": {
-                column: len(values) for column, values in values_by_column.items()
-            },
-        }
-
     # ==================== 选手曾用名映射（二期） ====================
 
     async def list_player_aliases(self, keyword: str = "") -> list[dict]:
@@ -654,7 +532,6 @@ class AdminDWService:
         canonical_name: str,
         note: str,
         auth: AdminAuthContext,
-        background_tasks: BackgroundTasks,
     ) -> dict:
         """新增 / 更新一条映射规则，并联动刷新所有待审核场次的席位名"""
         if alias_name == canonical_name:
@@ -710,7 +587,7 @@ class AdminDWService:
         return {"deleted": alias_name}
 
     async def import_player_alias_ledger(
-        self, auth: AdminAuthContext, background_tasks: BackgroundTasks
+        self, auth: AdminAuthContext
     ) -> dict:
         """一次性导入本地存量账本 canonical-renames.json 的映射规则"""
         try:
@@ -770,7 +647,6 @@ class AdminDWService:
         from_name: str,
         to_name: str,
         auth: AdminAuthContext,
-        background_tasks: BackgroundTasks,
     ) -> dict:
         """事务执行历史昵称合并：before 快照精确到每一行 (match_id, seat)"""
 
@@ -800,7 +676,6 @@ class AdminDWService:
             auth=auth,
         )
         winrate_predict_service.invalidate_cache()
-        self._schedule_es_sync(background_tasks, {COLUMN_PLAYER_NAME: {to_name}})
         return {
             "from_name": from_name,
             "to_name": to_name,
@@ -818,7 +693,6 @@ class AdminDWService:
         self,
         log_id: int,
         auth: AdminAuthContext,
-        background_tasks: BackgroundTasks,
     ) -> dict:
         """按审计流水 before_json 事务级还原数据，还原动作本身也写入新审计"""
 
@@ -843,15 +717,12 @@ class AdminDWService:
                 409, f"审计流水 #{log_id} 的变更前快照已损坏，无法还原"
             ) from exc
 
-        es_payload: dict[str, set[str]] = {}
         if action == "match.delete":
             result = await self._restore_deleted_match(before)
             summary = f"还原误删对局 {before.get('match_id')}"
-            es_payload = es_payload_from_match(result)
         elif action in ("match.update", "match.restore"):
             result, restored_match = await self._restore_updated_match(before, auth)
             summary = f"将对局 {before.get('match_id')} 回滚至变更前状态"
-            es_payload = es_payload_from_match(restored_match)
         else:
             restored, skipped = await self._restore_merged_player(before)
             result = {"restored_rows": restored, "skipped_changed_rows": skipped}
@@ -860,12 +731,6 @@ class AdminDWService:
                 f"还原 {restored} 个座位"
                 + (f"（{skipped} 个座位已被后续修改或冲突，跳过）" if skipped else "")
             )
-            es_payload = {
-                COLUMN_PLAYER_NAME: {
-                    str(before.get("from_name", "")),
-                    str(before.get("to_name", "")),
-                }
-            }
 
         await self._write_audit(
             # 还原动作统一记 audit.restore；match.update/match.restore 覆盖前状态
@@ -879,7 +744,6 @@ class AdminDWService:
             auth=auth,
         )
         winrate_predict_service.invalidate_cache()
-        self._schedule_es_sync(background_tasks, es_payload)
         return {"restored": True, "action": f"{action}.restore", "detail": result}
 
     @staticmethod

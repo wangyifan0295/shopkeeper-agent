@@ -18,7 +18,7 @@ import unittest
 from contextlib import asynccontextmanager
 from typing import Any
 
-from fastapi import BackgroundTasks, HTTPException
+from fastapi import HTTPException
 
 from app.repositories.mysql.admin.admin_ingest_repository import (
     resolve_season_for_match,
@@ -121,14 +121,6 @@ class _FakeAuditRepo:
         self.written.append(kwargs)
 
 
-class _FakeESRepo:
-    async def ensure_index(self) -> None:
-        pass
-
-    async def index(self, infos: list[Any]) -> None:
-        pass
-
-
 class AdminPhase2UnitTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         self.auth = AdminAuthContext(username="admin", csrf_token="t", ip="127.0.0.1")
@@ -162,7 +154,6 @@ class AdminPhase2UnitTests(unittest.IsolatedAsyncioTestCase):
             dw_repo,
             ingest_repo,
             audit_repo,
-            _FakeESRepo(),  # type: ignore[arg-type]
         )
 
         # 构造一条含 ambiguous_name 警告的待审对局（座位一律保留原始昵称）
@@ -228,7 +219,6 @@ class AdminPhase2UnitTests(unittest.IsolatedAsyncioTestCase):
             _FakeDWRepo(),
             _FakeIngestRepo(),
             _FakeAuditRepo(),
-            _FakeESRepo(),  # type: ignore[arg-type]
         )
         detail = {
             "match": {
@@ -256,7 +246,6 @@ class AdminPhase2UnitTests(unittest.IsolatedAsyncioTestCase):
             _FakeDWRepo(),
             _FakeIngestRepo(),
             _FakeAuditRepo(),
-            _FakeESRepo(),  # type: ignore[arg-type]
         )
         detail = {
             "match": {
@@ -327,7 +316,7 @@ class AdminPhase2UnitTests(unittest.IsolatedAsyncioTestCase):
         """选手合并还原必须按 to_name 匹配现行记录，且 match.restore 必须可再次还原"""
         dw_repo = _FakeDWRepo()
         audit_repo = _FakeAuditRepo()
-        service = AdminDWService(dw_repo, audit_repo, _FakeESRepo())  # type: ignore[arg-type]
+        service = AdminDWService(dw_repo, audit_repo)
 
         # 1) 测试 player.merge 还原：旧名=小号A, 目标现名=乙
         audit_repo.logs[10] = {
@@ -357,8 +346,7 @@ class AdminPhase2UnitTests(unittest.IsolatedAsyncioTestCase):
                 ensure_ascii=False,
             ),
         }
-        bg = BackgroundTasks()
-        res = await service.restore_audit_log(10, self.auth, bg)
+        res = await service.restore_audit_log(10, self.auth)
         self.assertEqual(dw_repo.restored_calls[0][0], "乙")
         self.assertEqual(res["detail"], {"restored_rows": 1, "skipped_changed_rows": 1})
 
@@ -405,13 +393,13 @@ class AdminPhase2UnitTests(unittest.IsolatedAsyncioTestCase):
             ),
         }
         with self.assertRaises(HTTPException) as ctx:
-            await service.restore_audit_log(11, self.auth, bg)
+            await service.restore_audit_log(11, self.auth)
         self.assertEqual(ctx.exception.status_code, 409)
         self.assertIn("不存在棋手", str(ctx.exception.detail))
 
         # 补上棋手后应允许顺畅还原
         dw_repo.lords.add("不存在棋手")
-        ok = await service.restore_audit_log(11, self.auth, bg)
+        ok = await service.restore_audit_log(11, self.auth)
         self.assertTrue(ok["restored"])
         self.assertEqual(dw_repo.matches["m3"]["players"][0]["player_name"], "Q1")
 

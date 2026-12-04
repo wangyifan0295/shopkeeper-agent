@@ -10,7 +10,6 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-from app.clients.es_client_manager import es_client_manager
 from app.clients.mysql_client_manager import (
     admin_dw_mysql_client_manager,
     admin_mysql_client_manager,
@@ -24,9 +23,8 @@ from app.core.log import logger
 async def lifespan(app: FastAPI):
     """管理应用启动和关闭两个阶段的外部资源"""
 
-    # 启动阶段：先建立各类外部服务客户端，后续依赖函数会从 manager 中取已初始化对象
-    # ES 供管理端写库后的字段值域同步使用；dw 池供前台统计/预测只读查询
-    es_client_manager.init()
+    # 启动阶段：先建立数据库连接池，后续依赖函数会从 manager 中取已初始化对象
+    # dw 池供前台统计/预测只读查询，两个 admin 池供管理端读写与审计
     dw_mysql_client_manager.init()
     admin_dw_mysql_client_manager.init()
     admin_mysql_client_manager.init()
@@ -43,7 +41,6 @@ async def lifespan(app: FastAPI):
     yield
 
     # 关闭阶段：按应用级资源统一释放连接，避免进程退出前留下未关闭的网络连接
-    await es_client_manager.close()
     await dw_mysql_client_manager.close()
     await admin_dw_mysql_client_manager.close()
     await admin_mysql_client_manager.close()
