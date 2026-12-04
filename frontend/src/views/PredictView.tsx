@@ -1,14 +1,16 @@
 /**
  * 独立胜率预测视图
  * 面向王牌对决 6 人混战赛前模拟：
- * - 上半区：禁用阵营一键高对比切换 + 6 席位选手/棋手快速模糊搜索录入 + 历史对局一键载入复盘
+ * - 上半区：禁用阵营一键高对比切换 + 6 席位选手/棋手快速模糊搜索录入 + foxminer 实时名单（全量回填/仅拉阵容）+ 历史对局一键载入复盘
  * - 下半区：3 格核心局势摘要卡 + 通栏高对比排行表 + 左右对称清晰双图 + 按需 AI 赛前点评
  */
 import {
   AlertTriangle,
   ChevronDown,
   ChevronUp,
+  CloudDownload,
   History,
+  RefreshCw,
   RotateCcw,
   ShieldBan,
   Sparkles,
@@ -16,16 +18,24 @@ import {
   Target,
   Trophy,
 } from "lucide-react";
-import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { EChartBox } from "../components/EChartBox";
 import { ErrorBanner } from "../components/ErrorBanner";
 import { FilterSelect, type SelectOption } from "../components/FilterSelect";
+import { LiveSessionTimer } from "../components/LiveSessionTimer";
 import { type ComboboxOption, SearchableCombobox } from "../components/SearchableCombobox";
 import { WinRate } from "../components/WinRate";
-import { explainPrediction, fetchPredictOptions, predictMatch } from "../lib/predictApi";
+import { liveSessionInfo } from "../lib/liveSchedule";
+import {
+  explainPrediction,
+  fetchFoxminerLive,
+  fetchPredictOptions,
+  predictMatch,
+} from "../lib/predictApi";
 import type { ChartPalette, ECElementEvent, EChartsCoreOption } from "../lib/echarts";
 import { cn, formatSeasonLabel } from "../lib/format";
 import type {
+  FoxminerLiveSnapshot,
   PredictMatchResponse,
   PredictOptionsResponse,
   PredictSeatInput,
@@ -93,6 +103,11 @@ export function PredictView({
   const [seats, setSeats] = useState<PredictSeatInput[]>(createEmptySeats);
   const [replayMatchId, setReplayMatchId] = useState("");
   const [actualPlaces, setActualPlaces] = useState<Record<string, number> | null>(null);
+
+  const [fetchingLive, setFetchingLive] = useState(false);
+  const [liveNotice, setLiveNotice] = useState<string | null>(null);
+  /** 上次成功拉取的场次起点（event_start），用于「仅拉阵容」跨场次误用提醒 */
+  const lastLiveEventStart = useRef<string | null>(null);
 
   const [predicting, setPredicting] = useState(false);
   const [predictError, setPredictError] = useState<string | null>(null);
@@ -257,6 +272,118 @@ export function PredictView({
     setBannedFaction(found.banned_faction);
     setSeats(nextSeats);
     void runPredict(found.banned_faction, nextSeats, placesMap, found.match_id);
+  };
+
+  /** 实时快照公共前置：时间预判 + 拉取 + 时段/模式校验，异常落提示并返回 null */
+  const loadLiveSnapshot = async (): Promise<FoxminerLiveSnapshot | null> => {
+    // 赛程预判：非拉取窗口（含本场已过 5 分钟）不发起外部请求，本地直接提示
+    const hint = liveSessionInfo().hint;
+    if (hint) {
+      setLiveNotice(hint);
+      return null;
+    }
+    try {
+      const snap = await fetchFoxminerLive();
+      if (snap.status === "waiting" || snap.players.length === 0) {
+        setLiveNotice("当前非比赛时段（比赛为每日 12:00–23:00 整点，名单约开赛 30 秒后可拉取）");
+        return null;
+      }
+      if (snap.mode !== "万象大赛") {
+        setLiveNotice(`当前直播为「${snap.mode ?? "未知模式"}」，本工具仅支持万象大赛名单`);
+        return null;
+      }
+      return snap;
+    } catch (err) {
+      setLiveNotice(err instanceof Error ? err.message : String(err));
+      return null;
+    }
+  };
+
+  /** 拉取实时名单：全量覆盖 6 席选手名（含后端精准映射）+ 棋手 + 禁用阵营，只回填不预测 */
+  const handleFetchLive = async () => {
+    if (fetchingLive) return;
+    setFetchingLive(true);
+    try {
+      const snap = await loadLiveSnapshot();
+      if (!snap) return;
+      // 与「导入历史对局复盘」同款回填：按座位号覆盖 6 席、带回禁用阵营、清掉复盘态
+      const nextSeats = createEmptySeats();
+      for (const row of snap.players) {
+        if (row.seat >= 1 && row.seat <= 6) {
+          nextSeats[row.seat - 1] = { seat: row.seat, player: row.name, lord: row.lord ?? "" };
+        }
+      }
+      setSeats(nextSeats);
+      setReplayMatchId("");
+      setActualPlaces(null);
+      setResult(null);
+      setPredictError(null);
+      setCommentary(null);
+      if (snap.disabled_faction) {
+        setBannedFaction(snap.disabled_faction);
+      }
+      lastLiveEventStart.current = snap.event_start;
+      const startLabel = snap.event_start ? snap.event_start.slice(11, 16) : "";
+      const mappedCount = snap.players.filter((p) => p.mapped).length;
+      const mappedNote = mappedCount > 0 ? `，已精准转换 ${mappedCount} 位曾用名` : "";
+      if (snap.characters_ready) {
+        setLiveNotice(`已回填${startLabel ? ` ${startLabel} ` : ""}万象大赛实时名单（含棋手与禁用阵营）${mappedNote}，可点击「开始预测胜率」`);
+      } else {
+        setLiveNotice(`已回填${startLabel ? ` ${startLabel} ` : ""}万象大赛选手名单${mappedNote}；棋手尚未识别（约开赛 2 分钟后），可点击「仅拉阵容」补全`);
+      }
+    } finally {
+      setFetchingLive(false);
+    }
+  };
+
+  /** 仅拉阵容：完全不动当前 6 席选手名，只按座位号刷新棋手与禁用阵营 */
+  const handleFetchLineup = async () => {
+    if (fetchingLive) return;
+    // 时间预判优先：拉取窗口已过时先提示「预测时间已过」，其余提示让位
+    const hint = liveSessionInfo().hint;
+    if (hint) {
+      setLiveNotice(hint);
+      return;
+    }
+    if (seats.every((s) => !s.player.trim())) {
+      setLiveNotice("当前表单没有选手名单，请先点击「拉取实时名单」");
+      return;
+    }
+    setFetchingLive(true);
+    try {
+      const snap = await loadLiveSnapshot();
+      if (!snap) return;
+      const startLabel = snap.event_start ? snap.event_start.slice(11, 16) : "";
+      const eventChanged = Boolean(
+        lastLiveEventStart.current && snap.event_start && snap.event_start !== lastLiveEventStart.current,
+      );
+      lastLiveEventStart.current = snap.event_start;
+      const sessionChangedNote = eventChanged
+        ? `；注意：直播已切换为 ${startLabel} 场次，如需更新选手名单请点击「拉取实时名单」`
+        : "";
+      // 禁用阵营：接口有返回就覆盖，未返回保持当前选择
+      if (snap.disabled_faction) {
+        setBannedFaction(snap.disabled_faction);
+      }
+      if (!snap.characters_ready) {
+        setLiveNotice(`棋手尚未识别（约开赛 2 分钟后），当前棋手保持不变${sessionChangedNote}`);
+        return;
+      }
+      // 棋手按座位号对位刷新；快照缺该席位或未识别时保留当前值
+      const lordBySeat = new Map(snap.players.map((p) => [p.seat, p.lord]));
+      const updatedCount = seats.filter((s) => lordBySeat.get(s.seat)).length;
+      setSeats((prev) =>
+        prev.map((s) => {
+          const lord = lordBySeat.get(s.seat);
+          return lord ? { ...s, lord } : s;
+        }),
+      );
+      setLiveNotice(
+        `已刷新${startLabel ? ` ${startLabel} ` : ""}场次 ${updatedCount} 席棋手${snap.disabled_faction ? "与禁用阵营" : ""}，当前选手名保持不变${sessionChangedNote}`,
+      );
+    } finally {
+      setFetchingLive(false);
+    }
   };
 
   const handleReset = () => {
@@ -670,6 +797,30 @@ export function PredictView({
                 )}
                 <button
                   type="button"
+                  onClick={handleFetchLive}
+                  disabled={fetchingLive}
+                  className="btn btn-quiet h-9 px-3.5 text-xs"
+                >
+                  <CloudDownload className="h-3.5 w-3.5" aria-hidden="true" />
+                  {fetchingLive ? "正在拉取…" : "拉取实时名单"}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleFetchLineup}
+                  disabled={fetchingLive}
+                  className={cn(
+                    "btn h-9 px-3.5 text-xs",
+                    // 已有选手名但棋手未齐：二阶段补全的典型场景，高亮引导
+                    seats.some((s) => s.player.trim()) && seats.some((s) => !s.lord)
+                      ? "btn-primary"
+                      : "btn-quiet",
+                  )}
+                >
+                  <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                  {fetchingLive ? "正在拉取…" : "仅拉阵容"}
+                </button>
+                <button
+                  type="button"
                   onClick={handleReset}
                   className="btn btn-quiet h-9 px-3.5 text-xs"
                 >
@@ -678,6 +829,19 @@ export function PredictView({
                 </button>
               </div>
             </div>
+
+            {liveNotice ? (
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5">
+                <LiveSessionTimer />
+                <p className="text-xs text-muted" role="status">
+                  {liveNotice}
+                </p>
+              </div>
+            ) : (
+              <div className="mt-3">
+                <LiveSessionTimer />
+              </div>
+            )}
 
             {loadingOptions ? (
               <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-2">

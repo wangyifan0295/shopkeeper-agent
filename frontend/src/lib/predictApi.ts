@@ -3,6 +3,7 @@
  * 对接后端 /api/predict/* 路由：支持多赛季（S1 / S2 / all）选项字典、模型预测与 AI 赛前点评
  */
 import type {
+  FoxminerLiveSnapshot,
   PredictExplainResponse,
   PredictMatchResponse,
   PredictOptionsResponse,
@@ -69,4 +70,9 @@ export function explainPrediction(payload: {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   });
+}
+
+/** 拉取 foxminer 当前场次实时名单（经后端代理归一化），供一键回填表单 */
+export function fetchFoxminerLive(): Promise<FoxminerLiveSnapshot> {
+  return requestJson(`${BASE_URL}/foxminer-live`);
 }

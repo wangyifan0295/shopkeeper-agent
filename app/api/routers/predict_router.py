@@ -1,10 +1,11 @@
 """
 胜率预测接口路由
 
-面向前端独立「胜率预测」视图提供三个接口（支持多赛季 S1 / S2 / all 隔离）：
+面向前端独立「胜率预测」视图提供四个接口（支持多赛季 S1 / S2 / all 隔离）：
 - GET  /api/predict/options：返回现役禁用阵营、棋手目录、选手快速搜索索引与最近对局
 - POST /api/predict/match  ：毫秒级返回 6 人吃鸡率、前三率、预期名次与 6 维归因
 - POST /api/predict/explain：按需调用 LLM，基于量化预测结果生成简短赛前点评
+- GET  /api/predict/foxminer-live：代理 foxminer 实时接口，返回当前场次名单供一键回填
 """
 
 from typing import Annotated
@@ -14,6 +15,8 @@ from pydantic import BaseModel, Field, field_validator
 
 from app.api.dependencies import get_dw_predict_repository
 from app.repositories.mysql.dw.dw_predict_repository import DWPredictRepository
+from app.services.foxminer_client import FoxminerClientError
+from app.services.foxminer_live_service import fetch_live_snapshot
 from app.services.winrate_predict_service import winrate_predict_service
 
 predict_router = APIRouter()
@@ -111,3 +114,18 @@ async def explain_prediction_handler(
         raise HTTPException(
             status_code=502, detail=f"AI 赛前点评生成失败：{exc}"
         ) from exc
+
+
+@predict_router.get("/api/predict/foxminer-live")
+async def get_foxminer_live_handler():
+    """代理 foxminer 实时接口，返回当前场次 6 席名单供预测表单一键回填
+
+    浏览器跨域直连外部站点会被拦，统一走后端代理；只透传归一化后的
+    选手名 / 棋手 / 禁用阵营，不带任何倍率类字段。选手名在服务层按
+    admin.player_alias_map 做逐字符精确转换（曾用名 -> 标准名）。
+    """
+
+    try:
+        return await fetch_live_snapshot()
+    except FoxminerClientError as exc:
+        raise HTTPException(status_code=502, detail=f"实时数据源异常：{exc}") from exc

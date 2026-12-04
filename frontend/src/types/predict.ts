@@ -1,6 +1,7 @@
 /**
  * 胜率预测模块前端类型定义
- * 对应 /api/predict/options、/api/predict/match、/api/predict/explain 响应结构
+ * 对应 /api/predict/options、/api/predict/match、/api/predict/explain、
+ * /api/predict/foxminer-live 响应结构
  */
 
 export type PredictFactionOption = {
@@ -137,4 +138,25 @@ export type PredictMatchResponse = {
 export type PredictExplainResponse = {
   commentary: string;
   prediction: PredictMatchResponse;
+};
+
+export type FoxminerLiveSeat = {
+  seat: number;
+  /** 后端按 admin.player_alias_map 精确转换后的标准名（未命中则等于 raw_name） */
+  name: string;
+  /** foxminer 原始昵称 */
+  raw_name: string;
+  /** 是否命中曾用名精确映射 */
+  mapped: boolean;
+  lord: string | null;
+};
+
+/** foxminer 实时名单（后端归一化后）：waiting 无快照，players 为空 */
+export type FoxminerLiveSnapshot = {
+  status: "live" | "recent" | "waiting";
+  mode: string | null;
+  event_start: string | null;
+  disabled_faction: string | null;
+  characters_ready: boolean;
+  players: FoxminerLiveSeat[];
 };
