@@ -37,8 +37,9 @@ jobs:
           pnpm -C frontend build
 
       - name: 打部署包
-        # .env/.env.admin/.venv 不在 git 仓库里，天然不会进包；dist 刚构建完会包含
-        run: tar -czf deploy.tar.gz --exclude=.git --exclude=frontend/node_modules .
+        # 输出写到 /tmp（被打包目录之外）——Linux GNU tar 若把压缩包写进
+        # 正在读取的目录内会报 "file changed as we read it" 直接退出
+        run: tar -czf /tmp/deploy.tar.gz --exclude=.git --exclude=frontend/node_modules .
 
       - name: 上传并替换源码（不重启，上线时机人工控制）
         env:
@@ -46,7 +47,7 @@ jobs:
           SSH_HOST: ${{ secrets.SSH_HOST }}
         run: |
           echo "$SSH_KEY" > key && chmod 600 key
-          scp -i key -o StrictHostKeyChecking=accept-new deploy.tar.gz root@${SSH_HOST}:/tmp/wanxiangqi-deploy.tar.gz
+          scp -i key -o StrictHostKeyChecking=accept-new /tmp/deploy.tar.gz root@${SSH_HOST}:/tmp/wanxiangqi-deploy.tar.gz
           ssh -i key -o StrictHostKeyChecking=accept-new root@${SSH_HOST} '
             set -e
             tar -xzf /tmp/wanxiangqi-deploy.tar.gz -C /opt/wanxiangqi --strip-components=1
