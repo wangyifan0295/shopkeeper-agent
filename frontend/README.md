@@ -1,13 +1,8 @@
-<!--
-  前端项目说明文档
-  记录启动方式、代理配置和部署时的环境变量
--->
+# 万象棋数据工作台前端
 
-# Shopkeeper Agent Frontend
+对应后端 `feature/wanxiang-chess-server` 分支的前端应用，包含前台数据工作台（5 视图 + 2 详情页）与 `/#admin` 懒加载管理端，技术栈为 React 19 + Vite + Tailwind CSS + Ant Design（仅管理端）+ pnpm。
 
-匹配后端 `shopkeeper-agent` 的问数聊天前端，技术栈为 React + Vite + Tailwind CSS + pnpm。
-
-## 启动
+## 本地开发
 
 ```bash
 cd frontend
@@ -15,22 +10,13 @@ pnpm install
 pnpm dev
 ```
 
-默认开发代理会把 `/api` 转发到 `http://127.0.0.1:8000`，对应后端的 `POST /api/query` SSE 接口。
+开发代理默认将 `/api` 转发至 `http://127.0.0.1:8000`（见 `vite.config.ts`）。
 
-如需修改后端地址：
-
-```bash
-cp .env.example .env
-```
-
-然后调整：
+## 常用检查
 
 ```bash
-VITE_DEV_PROXY_TARGET=http://127.0.0.1:8000
+pnpm lint    # TypeScript 类型检查（tsc --noEmit）
+pnpm build   # 类型检查 + 生产构建（输出到 dist/）
 ```
 
-如果前端与后端不在同一域部署，可设置：
-
-```bash
-VITE_API_BASE_URL=http://127.0.0.1:8000
-```
+如需自定义后端地址，复制 `.env.example` 为 `.env` 后调整 `VITE_DEV_PROXY_TARGET` 或 `VITE_API_BASE_URL`。完整部署与架构说明请见根目录 [README.md](../README.md)。

@@ -1,6 +1,6 @@
 {
   "name": "shopkeeper-agent-frontend",
-  "description": "电商问数智能体前端项目，提供聊天式问数界面和 SSE 流程展示。",
+  "description": "万象棋数据工作台前端（前台 5 视图 + /#admin 管理端）",
   "private": true,
   "version": "0.1.0",
   "type": "module",
