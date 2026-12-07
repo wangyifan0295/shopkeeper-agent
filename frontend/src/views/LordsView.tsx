@@ -6,6 +6,7 @@
 import { ArrowDown, ArrowLeftRight, ArrowUp } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { ErrorBanner } from "../components/ErrorBanner";
+import { LordAvatar } from "../components/LordAvatar";
 import { SearchInput } from "../components/SearchInput";
 import { WinRate } from "../components/WinRate";
 import { fetchLords } from "../lib/statsApi";
@@ -210,10 +211,11 @@ export function LordsView({ season, onSelectLord, headerExtra }: LordsViewProps)
                             <button
                               type="button"
                               onClick={() => onSelectLord(row.lord)}
-                              className="underline-offset-4 transition hover:text-accent hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-focus"
+                              className="inline-flex items-center gap-2.5 underline-offset-4 transition hover:text-accent hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-focus"
                               title={`查看 ${row.lord} 的详情`}
                             >
-                              {row.lord}
+                              <LordAvatar lord={row.lord} size="sm" />
+                              <span>{row.lord}</span>
                             </button>
                           </td>
                           <td className="cell-num text-ink">{row.matches}</td>

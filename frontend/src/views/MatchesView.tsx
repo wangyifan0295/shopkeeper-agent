@@ -19,6 +19,7 @@ import {
 import { type KeyboardEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { ErrorBanner } from "../components/ErrorBanner";
 import { FilterSelect } from "../components/FilterSelect";
+import { LordAvatar } from "../components/LordAvatar";
 import { SearchInput } from "../components/SearchInput";
 import { fetchMatchesPage } from "../lib/statsApi";
 import { cn, formatSeasonLabel } from "../lib/format";
@@ -318,12 +319,13 @@ export function MatchesView({
         onSelectLord(lordName);
       }}
       className={cn(
-        "shrink-0 underline-offset-4 transition hover:text-accent hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus",
+        "inline-flex shrink-0 items-center gap-1.5 underline-offset-4 transition hover:text-accent hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus",
         className,
       )}
       title={`查看棋手 ${lordName} 的详情`}
     >
-      {lordName}
+      <LordAvatar lord={lordName} size="xs" />
+      <span>{lordName}</span>
     </button>
   );
 

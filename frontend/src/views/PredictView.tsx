@@ -23,6 +23,8 @@ import { EChartBox } from "../components/EChartBox";
 import { ErrorBanner } from "../components/ErrorBanner";
 import { FilterSelect, type SelectOption } from "../components/FilterSelect";
 import { LiveSessionTimer } from "../components/LiveSessionTimer";
+import { LordAvatar } from "../components/LordAvatar";
+import { LordPicker, type LordPickerOption } from "../components/LordPicker";
 import { type ComboboxOption, SearchableCombobox } from "../components/SearchableCombobox";
 import { WinRate } from "../components/WinRate";
 import { liveSessionInfo } from "../lib/liveSchedule";
@@ -160,14 +162,14 @@ export function PredictView({
     [options],
   );
 
-  const lordOptions = useMemo<ComboboxOption[]>(
+  const lordPickerOptions = useMemo<LordPickerOption[]>(
     () =>
       (options?.lords ?? [])
         .filter((l) => l.is_enabled)
         .map((l) => ({
-          value: l.name,
-          label: l.name,
-          meta: l.matches > 0 ? `${l.matches}场 · ${l.win_rate.toFixed(0)}%鸡` : "暂无场次",
+          name: l.name,
+          matches: l.matches,
+          winRate: l.win_rate,
         })),
     [options],
   );
@@ -879,7 +881,7 @@ export function PredictView({
                         )}
                       </div>
 
-                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                      <div className="grid grid-cols-1 items-center gap-2.5 sm:grid-cols-2">
                         <SearchableCombobox
                           value={seatItem.player}
                           options={playerOptions}
@@ -889,10 +891,10 @@ export function PredictView({
                           allowCustom
                           onChange={(val) => updateSeat(idx, { player: val })}
                         />
-                        <SearchableCombobox
+                        <LordPicker
                           value={seatItem.lord}
-                          options={lordOptions}
-                          placeholder="选择棋手…"
+                          options={lordPickerOptions}
+                          pickedCounts={lordCountMap}
                           ariaLabel={`${seatItem.seat}号位棋手`}
                           onChange={(val) => updateSeat(idx, { lord: val })}
                         />
@@ -950,9 +952,25 @@ export function PredictView({
               {/* 1. 三格局势摘要卡 */}
               <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
                 <div className="well-accent flex items-center gap-3.5 p-4">
-                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-well bg-accent text-accent-ink">
-                    <Trophy className="h-5 w-5" aria-hidden="true" />
-                  </div>
+                  {topCandidate ? (
+                    <div className="relative shrink-0">
+                      <LordAvatar
+                        lord={topCandidate.lord}
+                        size="lg"
+                        className="border-accent/60"
+                      />
+                      <span
+                        aria-hidden="true"
+                        className="absolute -bottom-1 -right-1 inline-flex h-5 w-5 items-center justify-center rounded-pill bg-accent text-accent-ink shadow-sm"
+                      >
+                        <Trophy className="h-3 w-3" />
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-well bg-accent text-accent-ink">
+                      <Trophy className="h-5 w-5" aria-hidden="true" />
+                    </div>
+                  )}
                   <div className="min-w-0">
                     <p className="text-xs font-medium text-ink-2">
                       头号夺冠热门
@@ -1124,9 +1142,10 @@ export function PredictView({
                                 <button
                                   type="button"
                                   onClick={() => onSelectLord(row.lord)}
-                                  className="pill-tag font-medium text-ink hover:border-accent"
+                                  className="pill-tag inline-flex items-center gap-1.5 pl-1 pr-2 font-medium text-ink hover:border-accent"
                                 >
-                                  {row.lord}
+                                  <LordAvatar lord={row.lord} size="xs" />
+                                  <span>{row.lord}</span>
                                 </button>
                                 <span className="text-xs text-ink-2">{row.seat}号位</span>
                                 {row.context.is_new_player && (

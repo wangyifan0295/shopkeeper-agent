@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { ErrorBanner } from "../components/ErrorBanner";
+import { LordAvatar } from "../components/LordAvatar";
 import { WIN_RATE_BASELINE, WinRate } from "../components/WinRate";
 import { fetchLordDetail } from "../lib/statsApi";
 import { cn, formatSeasonLabel } from "../lib/format";
@@ -158,14 +159,17 @@ export function LordDetailDrawer({
         className="drawer-panel flex h-dvh w-full max-w-[620px] flex-col border-l border-rule bg-paper text-ink shadow-card"
       >
         <header className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-rule bg-sidebar px-5">
-          <div className="min-w-0">
-            <h2 className="truncate font-display text-lg text-ink">{lord}</h2>
-            {detail && (
-              <p className="num truncate text-xs text-muted">
-                {formatSeasonLabel(season)} · 共 {detail.matches} 场 · {detail.wins} 鸡 ·{" "}
-                {detail.player_stats.length} 位选手选用
-              </p>
-            )}
+          <div className="flex min-w-0 items-center gap-3">
+            <LordAvatar lord={lord} size="md" />
+            <div className="min-w-0">
+              <h2 className="truncate font-display text-lg text-ink">{lord}</h2>
+              {detail && (
+                <p className="num truncate text-xs text-muted">
+                  {formatSeasonLabel(season)} · 共 {detail.matches} 场 · {detail.wins} 鸡 ·{" "}
+                  {detail.player_stats.length} 位选手选用
+                </p>
+              )}
+            </div>
           </div>
           <div className="flex shrink-0 items-center gap-2">
             <button
