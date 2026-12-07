@@ -16,6 +16,7 @@ import {
   CrownOutlined,
   LogoutOutlined,
   SettingOutlined,
+  TeamOutlined,
   TrophyOutlined,
   UserOutlined,
 } from "@ant-design/icons";
@@ -43,13 +44,14 @@ import { DimensionsAdminPage } from "./pages/DimensionsAdminPage";
 import { IngestAdminPage } from "./pages/IngestAdminPage";
 import { LoginPage } from "./pages/LoginPage";
 import { MatchesAdminPage } from "./pages/MatchesAdminPage";
+import { PlayersAdminPage } from "./pages/PlayersAdminPage";
 
 dayjs.locale("zh-cn");
 
 const { Header, Sider, Content } = Layout;
 const { Text } = Typography;
 
-type AdminView = "matches" | "ingest" | "dimensions" | "audit";
+type AdminView = "matches" | "ingest" | "players" | "dimensions" | "audit";
 
 const MENU_ITEMS: {
   key: AdminView;
@@ -70,6 +72,12 @@ const MENU_ITEMS: {
     icon: <CloudDownloadOutlined />,
   },
   {
+    key: "players",
+    label: "选手管理",
+    subtitle: "参赛选手全量名录、快速排查低频错名，支持直接改名与合并战绩",
+    icon: <TeamOutlined />,
+  },
+  {
     key: "dimensions",
     label: "维表配置",
     subtitle: "赛季窗口、棋手目录、禁用阵营与选手映射",
@@ -87,6 +95,7 @@ const MENU_ITEMS: {
 function parseView(): AdminView {
   const hash = window.location.hash;
   if (hash.startsWith("#admin/ingest")) return "ingest";
+  if (hash.startsWith("#admin/players")) return "players";
   if (hash.startsWith("#admin/dimensions")) return "dimensions";
   if (hash.startsWith("#admin/audit")) return "audit";
   return "matches";
@@ -321,6 +330,7 @@ function AdminAppContent() {
           <div style={{ padding: 24, maxWidth: 1520, margin: "0 auto" }}>
             {view === "matches" && <MatchesAdminPage />}
             {view === "ingest" && <IngestAdminPage />}
+            {view === "players" && <PlayersAdminPage />}
             {view === "dimensions" && <DimensionsAdminPage />}
             {view === "audit" && <AuditLogsPage />}
           </div>

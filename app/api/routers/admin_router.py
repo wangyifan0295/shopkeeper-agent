@@ -547,7 +547,7 @@ async def delete_player_alias_handler(
     return await service.delete_player_alias(alias_name, auth)
 
 
-# ==================== 历史选手战绩合并（二期） ====================
+# ==================== 历史选手战绩合并与改名 ====================
 
 
 class MergeRequest(BaseModel):
@@ -558,6 +558,75 @@ class MergeRequest(BaseModel):
     from_name: str = Field(min_length=1, max_length=50, description="待合并的原昵称")
     to_name: str = Field(min_length=1, max_length=50, description="归属的目标标准名")
 
+    @field_validator("from_name", "to_name")
+    @classmethod
+    def strip_non_empty(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("名称不能为空")
+        return cleaned
+
+
+class PlayerRenameRequest(MergeRequest):
+    """参赛选手改名 / 合并执行请求体（可联动曾用名映射与待审队列）"""
+
+    sync_aliases: bool = Field(
+        default=True, description="是否同步改写指向原名的曾用名映射"
+    )
+    keep_alias: bool = Field(
+        default=False, description="是否将原名保存为曾用名映射（原名 -> 新名）"
+    )
+    sync_staging: bool = Field(
+        default=True, description="是否同步改写采集待审队列中的同名座位"
+    )
+
+
+@admin_router.get("/players")
+async def list_players_handler(
+    service: Annotated[AdminDWService, Depends(get_admin_dw_service)],
+    keyword: Annotated[str, Query(description="选手名或曾用名关键词")] = "",
+    sort_by: Annotated[
+        Literal["matches_desc", "matches_asc", "recent_desc"],
+        Query(description="排序方式：场次降序 / 场次升序 / 最近出场"),
+    ] = "matches_desc",
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=100)] = 20,
+):
+    """分页获取参赛选手聚合列表与关联曾用名"""
+    return await service.list_players(
+        keyword=keyword.strip(),
+        sort_by=sort_by,
+        page=page,
+        page_size=page_size,
+    )
+
+
+@admin_router.post("/players/rename-preview")
+async def rename_player_preview_handler(
+    payload: MergeRequest,
+    auth: AdminAuthDep,
+    service: Annotated[AdminDWService, Depends(get_admin_dw_service)],
+):
+    """选手改名 / 合并预检：自动识别直接改名或合并战绩并检测同场冲突"""
+    return await service.rename_player_preview(payload.from_name, payload.to_name)
+
+
+@admin_router.post("/players/rename")
+async def rename_player_handler(
+    payload: PlayerRenameRequest,
+    auth: AdminAuthDep,
+    service: Annotated[AdminDWService, Depends(get_admin_dw_service)],
+):
+    """事务执行选手改名或合并（含映射/待审联动与可还原审计快照）"""
+    return await service.rename_player_execute(
+        payload.from_name,
+        payload.to_name,
+        sync_aliases=payload.sync_aliases,
+        keep_alias=payload.keep_alias,
+        sync_staging=payload.sync_staging,
+        auth=auth,
+    )
+
 
 @admin_router.post("/players/merge-preview")
 async def merge_players_preview_handler(
@@ -567,7 +636,7 @@ async def merge_players_preview_handler(
 ):
     """Dry-Run 预检：受影响场次列表与同场冲突检测，不落任何修改"""
     return await service.merge_players_preview(
-        payload.from_name.strip(), payload.to_name.strip()
+        payload.from_name, payload.to_name
     )
 
 
@@ -579,8 +648,8 @@ async def merge_players_handler(
 ):
     """事务执行历史昵称合并（行级快照可一键还原）"""
     return await service.merge_players_execute(
-        payload.from_name.strip(),
-        payload.to_name.strip(),
+        payload.from_name,
+        payload.to_name,
         auth,
     )
 

@@ -11,10 +11,13 @@ import type {
   AdminLord,
   AdminMatch,
   AdminMatchPage,
+  AdminPlayerPage,
   AdminSeason,
   MatchPayload,
   MergePreview,
   PlayerAlias,
+  PlayerRenamePreview,
+  PlayerRenameResult,
   PublicPlayerOption,
   PublicSeasonOption,
   SeasonPayload,
@@ -317,6 +320,45 @@ export async function mergeExecute(payload: {
   to_name: string;
 }): Promise<{ merged_rows: number }> {
   return adminFetch("POST", "/players/merge", payload);
+}
+
+// ==================== 参赛选手名单与改名 / 合并 ====================
+
+export type AdminPlayerSort = "matches_desc" | "matches_asc" | "recent_desc";
+
+export async function fetchAdminPlayers(query: {
+  keyword?: string;
+  sortBy: AdminPlayerSort;
+  page: number;
+  pageSize: number;
+}): Promise<AdminPlayerPage> {
+  const params = new URLSearchParams();
+  if (query.keyword) params.set("keyword", query.keyword);
+  params.set("sort_by", query.sortBy);
+  params.set("page", String(query.page));
+  params.set("page_size", String(query.pageSize));
+  return adminFetch<AdminPlayerPage>("GET", `/players?${params.toString()}`);
+}
+
+export async function renamePlayerPreview(payload: {
+  from_name: string;
+  to_name: string;
+}): Promise<PlayerRenamePreview> {
+  return adminFetch<PlayerRenamePreview>(
+    "POST",
+    "/players/rename-preview",
+    payload,
+  );
+}
+
+export async function renamePlayerExecute(payload: {
+  from_name: string;
+  to_name: string;
+  sync_aliases: boolean;
+  keep_alias: boolean;
+  sync_staging: boolean;
+}): Promise<PlayerRenameResult> {
+  return adminFetch<PlayerRenameResult>("POST", "/players/rename", payload);
 }
 
 // ==================== 审计快照一键还原（二期） ====================

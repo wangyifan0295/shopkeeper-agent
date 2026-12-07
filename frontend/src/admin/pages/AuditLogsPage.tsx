@@ -55,6 +55,7 @@ const ACTION_META: Record<string, { label: string; color: string }> = {
   "match.delete": { label: "删除对局", color: "red" },
   "match.restore": { label: "对局还原留痕", color: "purple" },
   "player.merge": { label: "合并选手昵称", color: "red" },
+  "player.rename": { label: "选手改名", color: "geekblue" },
   "audit.restore": { label: "审计一键还原", color: "purple" },
   "alias.upsert": { label: "设置曾用名映射", color: "cyan" },
   "alias.delete": { label: "删除曾用名映射", color: "orange" },
@@ -87,6 +88,7 @@ const RESTORABLE_ACTIONS = new Set([
   "match.update",
   "match.restore",
   "player.merge",
+  "player.rename",
 ]);
 
 /** 兼容早期历史审计记录中的旧称谓，展示时统一规整为「棋手」 */

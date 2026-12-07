@@ -621,6 +621,255 @@ class AdminDWService:
         )
         return {**result, "refreshed_staging": refreshed}
 
+    # ==================== 参赛选手名单与改名 / 合并 ====================
+
+    async def list_players(
+        self,
+        *,
+        keyword: str = "",
+        sort_by: str = "matches_desc",
+        page: int = 1,
+        page_size: int = 20,
+    ) -> dict:
+        """分页浏览库内参赛选手统计、最近出场与关联曾用名映射"""
+        async with self.repository.session.begin():
+            players = await self.repository.list_players_summary()
+
+        aliases_by_target: dict[str, list[str]] = {}
+        if self.alias_repository is not None:
+            async with self.alias_repository.session.begin():
+                for row in await self.alias_repository.list_aliases():
+                    target = str(row["canonical_name"])
+                    aliases_by_target.setdefault(target, []).append(
+                        str(row["alias_name"])
+                    )
+
+        pending_hits: dict[str, int] = {}
+        if self.ingest_repository is not None:
+            async with self.ingest_repository.session.begin():
+                pending_hits = await self.ingest_repository.count_pending_player_hits()
+
+        enriched = [
+            {
+                **row,
+                "aliases": aliases_by_target.get(row["player_name"], []),
+                "pending_hits": pending_hits.get(row["player_name"], 0),
+            }
+            for row in players
+        ]
+
+        total_players = len(enriched)
+        low_match_players = sum(1 for row in enriched if row["matches"] <= 2)
+
+        kw = keyword.strip().lower()
+        if kw:
+            enriched = [
+                row
+                for row in enriched
+                if kw in row["player_name"].lower()
+                or any(kw in alias.lower() for alias in row["aliases"])
+            ]
+
+        if sort_by == "matches_asc":
+            enriched.sort(
+                key=lambda row: (
+                    row["matches"],
+                    row["last_match_date"],
+                    row["player_name"],
+                )
+            )
+        elif sort_by == "recent_desc":
+            enriched.sort(
+                key=lambda row: (row["last_match_date"], row["matches"]),
+                reverse=True,
+            )
+        else:
+            enriched.sort(
+                key=lambda row: (row["matches"], row["last_match_date"]),
+                reverse=True,
+            )
+
+        total = len(enriched)
+        start = (page - 1) * page_size
+        return {
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+            "total_players": total_players,
+            "low_match_players": low_match_players,
+            "rows": enriched[start : start + page_size],
+        }
+
+    async def rename_player_preview(self, from_name: str, to_name: str) -> dict:
+        """选手改名 / 合并预检（Dry-Run）：自动判断直接改新名或合并既有选手"""
+        if from_name == to_name:
+            raise HTTPException(422, "原昵称与目标名称不能相同")
+
+        async with self.repository.session.begin():
+            if not await self.repository.player_name_exists_exact(from_name):
+                raise HTTPException(404, f"选手「{from_name}」在库内没有任何出场记录")
+            target_exists = await self.repository.player_name_exists_exact(to_name)
+            affected, conflicts = await self.repository.merge_preview(
+                from_name, to_name
+            )
+            target_matches = (
+                await self.repository.get_player_match_count(to_name)
+                if target_exists
+                else 0
+            )
+
+        alias_count = 0
+        if self.alias_repository is not None:
+            async with self.alias_repository.session.begin():
+                alias_count = len(
+                    await self.alias_repository.list_aliases_pointing_to(from_name)
+                )
+
+        pending_hits = 0
+        if self.ingest_repository is not None:
+            async with self.ingest_repository.session.begin():
+                pending_map = await self.ingest_repository.count_pending_player_hits()
+                pending_hits = pending_map.get(from_name, 0)
+
+        return {
+            "from_name": from_name,
+            "to_name": to_name,
+            "mode": "merge" if target_exists else "rename",
+            "target_exists": target_exists,
+            "target_matches": target_matches,
+            "affected_matches": affected,
+            "affected_count": len(affected),
+            "conflict_matches": conflicts,
+            "has_conflict": bool(conflicts),
+            "alias_count": alias_count,
+            "pending_hits": pending_hits,
+        }
+
+    async def rename_player_execute(
+        self,
+        from_name: str,
+        to_name: str,
+        *,
+        sync_aliases: bool = True,
+        keep_alias: bool = False,
+        sync_staging: bool = True,
+        auth: AdminAuthContext,
+    ) -> dict:
+        """事务执行参赛选手改名或合并，并可选联动曾用名映射与待审队列"""
+        if from_name == to_name:
+            raise HTTPException(422, "原昵称与目标名称不能相同")
+
+        async with self.repository.session.begin():
+            if not await self.repository.player_name_exists_exact(from_name):
+                raise HTTPException(404, f"选手「{from_name}」在库内没有任何出场记录")
+            target_exists = await self.repository.player_name_exists_exact(to_name)
+            _, conflicts = await self.repository.merge_preview(from_name, to_name)
+            if conflicts:
+                raise HTTPException(
+                    409,
+                    f"存在同场冲突 {len(conflicts)} 场（如 "
+                    f"{conflicts[0]['match_id']}），请先在对局管理核实这些场次",
+                )
+            snapshot = await self.repository.merge_execute_rows(from_name, to_name)
+            known_players = await self.repository.list_known_player_names()
+
+        if not snapshot:
+            raise HTTPException(404, f"选手「{from_name}」没有可更新的出场记录")
+
+        alias_updated = 0
+        alias_self_removed = 0
+        aliases_before: list[dict] = []
+        keep_alias_before: dict | None = None
+        staging_updated = 0
+
+        # alias 与 ingest 共用 admin 库 Session 时，包进同一个事务块防隐式事务冲突
+        same_admin_session = (
+            self.alias_repository is not None
+            and self.ingest_repository is not None
+            and self.alias_repository.session is self.ingest_repository.session
+        )
+
+        if self.alias_repository is not None:
+            async with self.alias_repository.session.begin():
+                if sync_aliases:
+                    aliases_before = (
+                        await self.alias_repository.list_aliases_pointing_to(from_name)
+                    )
+                if keep_alias:
+                    keep_alias_before = await self.alias_repository.get_alias(from_name)
+                if sync_aliases:
+                    (
+                        alias_updated,
+                        alias_self_removed,
+                    ) = await self.alias_repository.redirect_canonical_name(
+                        from_name, to_name
+                    )
+                if keep_alias:
+                    await self.alias_repository.upsert_alias(
+                        from_name,
+                        to_name,
+                        note=f"选手{'合并' if target_exists else '改名'}自动记录",
+                    )
+                if same_admin_session and sync_staging and self.ingest_repository:
+                    staging_updated = (
+                        await self.ingest_repository.rename_pending_player(
+                            from_name, to_name, known_players
+                        )
+                    )
+
+        if (
+            self.ingest_repository is not None
+            and sync_staging
+            and not same_admin_session
+        ):
+            async with self.ingest_repository.session.begin():
+                staging_updated = await self.ingest_repository.rename_pending_player(
+                    from_name, to_name, known_players
+                )
+
+        mode = "merge" if target_exists else "rename"
+        action = "player.merge" if target_exists else "player.rename"
+        verb = "合并历史选手昵称" if target_exists else "选手改名"
+        await self._write_audit(
+            action=action,
+            target_type="player",
+            target_id=to_name,
+            summary=(
+                f"{verb} {from_name} → {to_name}，改写 {len(snapshot)} 个座位"
+                + (f"，联动 {alias_updated} 条映射" if alias_updated else "")
+                + (f"，刷新 {staging_updated} 场待审" if staging_updated else "")
+            ),
+            before={
+                "from_name": from_name,
+                "to_name": to_name,
+                "rows": snapshot,
+                "aliases_before": aliases_before,
+                "keep_alias_written": keep_alias,
+                "keep_alias_before": keep_alias_before,
+            },
+            after={
+                "from_name": from_name,
+                "to_name": to_name,
+                "mode": mode,
+                "count": len(snapshot),
+                "alias_updated": alias_updated,
+                "alias_self_removed": alias_self_removed,
+                "keep_alias": keep_alias,
+                "staging_updated": staging_updated,
+            },
+            auth=auth,
+        )
+        winrate_predict_service.invalidate_cache()
+        return {
+            "from_name": from_name,
+            "to_name": to_name,
+            "mode": mode,
+            "merged_rows": len(snapshot),
+            "alias_updated": alias_updated,
+            "keep_alias": keep_alias,
+            "staging_updated": staging_updated,
+        }
+
     # ==================== 历史选手战绩合并（二期） ====================
 
     async def merge_players_preview(self, from_name: str, to_name: str) -> dict:
@@ -686,7 +935,13 @@ class AdminDWService:
 
     # 支持一键还原的动作类型：未列出的动作还原入口直接拒绝
     RESTORABLE_ACTIONS = frozenset(
-        {"match.delete", "match.update", "match.restore", "player.merge"}
+        {
+            "match.delete",
+            "match.update",
+            "match.restore",
+            "player.merge",
+            "player.rename",
+        }
     )
 
     async def restore_audit_log(
@@ -725,10 +980,17 @@ class AdminDWService:
             summary = f"将对局 {before.get('match_id')} 回滚至变更前状态"
         else:
             restored, skipped = await self._restore_merged_player(before)
+            alias_restored = await self._restore_player_aliases(before)
             result = {"restored_rows": restored, "skipped_changed_rows": skipped}
+            if alias_restored > 0:
+                result["restored_aliases"] = alias_restored
+            restore_label = (
+                "还原误改名昵称" if action == "player.rename" else "拆开误合并昵称"
+            )
             summary = (
-                f"拆开误合并昵称 {before.get('from_name')} ← {before.get('to_name')}，"
+                f"{restore_label} {before.get('from_name')} ← {before.get('to_name')}，"
                 f"还原 {restored} 个座位"
+                + (f"、{alias_restored} 条映射" if alias_restored else "")
                 + (f"（{skipped} 个座位已被后续修改或冲突，跳过）" if skipped else "")
             )
 
@@ -842,3 +1104,48 @@ class AdminDWService:
         async with self.repository.session.begin():
             restored, skipped = await self.repository.restore_player_rows(to_name, rows)
         return restored, skipped
+
+    async def _restore_player_aliases(self, before: dict[str, Any]) -> int:
+        """同步回滚因选手改名/合并而联动的曾用名映射，保证跨库一致性"""
+        if self.alias_repository is None:
+            return 0
+        from_name = str(before.get("from_name", ""))
+        to_name = str(before.get("to_name", ""))
+        aliases_before: list[dict] = before.get("aliases_before") or []
+        keep_written = bool(before.get("keep_alias_written"))
+        keep_before: dict | None = before.get("keep_alias_before")
+
+        if not keep_written and not aliases_before:
+            return 0
+
+        restored = 0
+        async with self.alias_repository.session.begin():
+            if keep_written and from_name:
+                current = await self.alias_repository.get_alias(from_name)
+                if keep_before is None:
+                    if current is not None and current["canonical_name"] == to_name:
+                        await self.alias_repository.delete_alias(from_name)
+                        restored += 1
+                else:
+                    if current is not None and current["alias_name"] != keep_before["alias_name"]:
+                        await self.alias_repository.delete_alias(current["alias_name"])
+                    await self.alias_repository.upsert_alias(
+                        str(keep_before["alias_name"]),
+                        str(keep_before["canonical_name"]),
+                        str(keep_before.get("note", "")),
+                    )
+                    restored += 1
+
+            for item in aliases_before:
+                alias_name = str(item.get("alias_name", ""))
+                old_canonical = str(item.get("canonical_name", ""))
+                note = str(item.get("note", ""))
+                if not alias_name or not old_canonical:
+                    continue
+                current = await self.alias_repository.get_alias(alias_name)
+                if current is None or current["canonical_name"] == to_name:
+                    await self.alias_repository.upsert_alias(
+                        alias_name, old_canonical, note
+                    )
+                    restored += 1
+        return restored

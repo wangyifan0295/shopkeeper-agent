@@ -203,3 +203,45 @@ export type MergePreview = {
   conflict_matches: { match_id: string; match_date: string }[];
   has_conflict: boolean;
 };
+
+/** 后台参赛选手名单行（GET /api/admin/players） */
+export type AdminPlayer = {
+  player_name: string;
+  matches: number;
+  wins: number;
+  win_rate: number;
+  avg_place: number;
+  last_match_date: string;
+  aliases: string[];
+  pending_hits: number;
+};
+
+/** 后台参赛选手分页响应 */
+export type AdminPlayerPage = {
+  total: number;
+  page: number;
+  page_size: number;
+  total_players: number;
+  low_match_players: number;
+  rows: AdminPlayer[];
+};
+
+/** 选手改名 / 合并预检响应 */
+export type PlayerRenamePreview = MergePreview & {
+  mode: "rename" | "merge";
+  target_exists: boolean;
+  target_matches: number;
+  alias_count: number;
+  pending_hits: number;
+};
+
+/** 选手改名 / 合并执行响应 */
+export type PlayerRenameResult = {
+  from_name: string;
+  to_name: string;
+  mode: "rename" | "merge";
+  merged_rows: number;
+  alias_updated: number;
+  keep_alias: boolean;
+  staging_updated: number;
+};

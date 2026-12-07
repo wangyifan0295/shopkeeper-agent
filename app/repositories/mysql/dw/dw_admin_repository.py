@@ -602,13 +602,75 @@ class DWAdminRepository:
             )
         ).scalar() is not None
 
+    async def player_name_exists_exact(self, name: str) -> bool:
+        """某昵称（严格区分大小写）在库内是否有过出场记录"""
+        return (
+            await self.session.execute(
+                text(
+                    "select 1 from fact_match_player "
+                    "where player_name = :name "
+                    "and player_name = :name collate utf8mb4_bin limit 1"
+                ),
+                {"name": name},
+            )
+        ).scalar() is not None
+
+    async def get_player_match_count(self, name: str) -> int:
+        """查询某选手（严格区分大小写）在库内的历史出场总场次"""
+        count = (
+            await self.session.execute(
+                text(
+                    "select count(*) from fact_match_player "
+                    "where player_name = :name "
+                    "and player_name = :name collate utf8mb4_bin"
+                ),
+                {"name": name},
+            )
+        ).scalar()
+        return int(count or 0)
+
+    async def list_players_summary(self) -> list[dict]:
+        """聚合库内全部参赛选手的历史出场统计（按大小写严格分组），供后台选手管理页展示"""
+        rows = (
+            (
+                await self.session.execute(
+                    text(
+                        "select "
+                        "fmp.player_name collate utf8mb4_bin as player_name, "
+                        "count(*) as matches, "
+                        "sum(fmp.final_place = 1) as wins, "
+                        "round(sum(fmp.final_place = 1) / count(*) * 100, 1) as win_rate, "
+                        "round(avg(fmp.final_place), 2) as avg_place, "
+                        "max(fm.match_date) as last_match_date "
+                        "from fact_match_player fmp "
+                        "inner join fact_match fm on fm.match_id = fmp.match_id "
+                        "group by fmp.player_name collate utf8mb4_bin "
+                        "order by matches desc, last_match_date desc, player_name asc"
+                    )
+                )
+            )
+            .mappings()
+            .fetchall()
+        )
+        return [
+            {
+                "player_name": str(row["player_name"]),
+                "matches": int(row["matches"] or 0),
+                "wins": int(row["wins"] or 0),
+                "win_rate": float(_to_json_safe(row["win_rate"]) or 0.0),
+                "avg_place": float(_to_json_safe(row["avg_place"]) or 0.0),
+                "last_match_date": str(_to_json_safe(row["last_match_date"]) or ""),
+            }
+            for row in rows
+        ]
+
     async def merge_preview(
         self, from_name: str, to_name: str
     ) -> tuple[list[dict], list[dict]]:
-        """合并预检：返回受影响对局列表与同场冲突对局列表
+        """合并/改名预检：返回受影响对局列表与同场冲突对局列表
 
-        同场冲突 = 某一场里 from_name 与 to_name 同时在场（典型为借号同局），
-        直接合并会让该场出现两个 to_name，违反 6 人不重复不变式。
+        - 名字比较严格区分大小写（避免 utf8mb4_general_ci 导致纯改大小写触发误判）；
+        - 同场冲突限定为同一场内不同座位（f1.seat != f2.seat）同时出现 from_name 与 to_name。
         """
         affected_rows = await self.session.execute(
             text(
@@ -616,6 +678,7 @@ class DWAdminRepository:
                 "from fact_match_player fmp "
                 "inner join fact_match fm on fm.match_id = fmp.match_id "
                 "where fmp.player_name = :from_name "
+                "and fmp.player_name = :from_name collate utf8mb4_bin "
                 "order by fm.match_date desc, fm.slot_hour desc",
             ),
             {"from_name": from_name},
@@ -632,12 +695,15 @@ class DWAdminRepository:
 
         conflict_rows = await self.session.execute(
             text(
-                "select fmp.match_id, fm.match_date "
-                "from fact_match_player fmp "
-                "inner join fact_match fm on fm.match_id = fmp.match_id "
-                "where fmp.match_id in ("
-                "  select match_id from fact_match_player where player_name = :from_name"
-                ") and fmp.player_name = :to_name "
+                "select distinct fm.match_id, fm.match_date "
+                "from fact_match_player f1 "
+                "inner join fact_match_player f2 "
+                "  on f1.match_id = f2.match_id and f1.seat != f2.seat "
+                "inner join fact_match fm on fm.match_id = f1.match_id "
+                "where f1.player_name = :from_name "
+                "  and f1.player_name = :from_name collate utf8mb4_bin "
+                "  and f2.player_name = :to_name "
+                "  and f2.player_name = :to_name collate utf8mb4_bin "
                 "order by fm.match_date desc",
             ),
             {"from_name": from_name, "to_name": to_name},
@@ -649,14 +715,15 @@ class DWAdminRepository:
         return affected, conflicts
 
     async def merge_execute_rows(self, from_name: str, to_name: str) -> list[dict]:
-        """事务内执行昵称合并，返回被修改的 (match_id, seat, 原名) 精确快照
+        """事务内执行昵称改写/合并，返回被修改的 (match_id, seat, 原名) 精确快照
 
         调用前必须已通过 merge_preview 确认无同场冲突。
         """
         snapshot_rows = await self.session.execute(
             text(
                 "select match_id, seat from fact_match_player "
-                "where player_name = :from_name for update"
+                "where player_name = :from_name "
+                "and player_name = :from_name collate utf8mb4_bin for update"
             ),
             {"from_name": from_name},
         )
@@ -667,7 +734,8 @@ class DWAdminRepository:
         await self.session.execute(
             text(
                 "update fact_match_player set player_name = :to_name "
-                "where player_name = :from_name"
+                "where player_name = :from_name "
+                "and player_name = :from_name collate utf8mb4_bin"
             ),
             {"from_name": from_name, "to_name": to_name},
         )
@@ -676,8 +744,8 @@ class DWAdminRepository:
     async def restore_player_rows(
         self, expected_current_name: str, rows: list[dict]
     ) -> tuple[int, int]:
-        """按 (match_id, seat) 精准还原合并前的昵称，且只还原现名仍是
-        合并目标名（expected_current_name）且同场不会撞名的行。
+        """按 (match_id, seat) 精准还原合并/改名前的昵称，且只还原现名仍是
+        目标名（expected_current_name）且同场不会撞名的行。
 
         返回 (实际还原行数, 现名已变化或同场撞名被跳过的行数)。
         """
@@ -692,7 +760,9 @@ class DWAdminRepository:
                 await self.session.execute(
                     text(
                         "select 1 from fact_match_player "
-                        "where match_id = :match_id and player_name = :old_name "
+                        "where match_id = :match_id "
+                        "and player_name = :old_name "
+                        "and player_name = :old_name collate utf8mb4_bin "
                         "and seat != :seat limit 1"
                     ),
                     {"match_id": match_id, "old_name": old_name, "seat": seat},
@@ -706,7 +776,8 @@ class DWAdminRepository:
                 text(
                     "update fact_match_player set player_name = :name "
                     "where match_id = :match_id and seat = :seat "
-                    "and player_name = :expected"
+                    "and player_name = :expected "
+                    "and player_name = :expected collate utf8mb4_bin"
                 ),
                 {
                     "name": old_name,

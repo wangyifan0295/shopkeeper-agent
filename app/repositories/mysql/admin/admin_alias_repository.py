@@ -72,6 +72,80 @@ class AdminAliasRepository:
             {"name": alias_name},
         )
 
+    async def get_alias(self, alias_name: str) -> dict | None:
+        """精确查询单条映射规则（供审计快照留痕与还原使用）"""
+        row = (
+            (
+                await self.session.execute(
+                    text(
+                        "select alias_name, canonical_name, note "
+                        "from player_alias_map where alias_name = :name"
+                    ),
+                    {"name": alias_name},
+                )
+            )
+            .mappings()
+            .fetchone()
+        )
+        return dict(row) if row is not None else None
+
+    async def list_aliases_pointing_to(self, canonical_name: str) -> list[dict]:
+        """查询当前指向指定标准名（区分大小写）的全部曾用名映射"""
+        rows = (
+            (
+                await self.session.execute(
+                    text(
+                        "select alias_name, canonical_name, note "
+                        "from player_alias_map "
+                        "where canonical_name = :name "
+                        "  and canonical_name = :name collate utf8mb4_bin "
+                        "order by alias_name asc"
+                    ),
+                    {"name": canonical_name},
+                )
+            )
+            .mappings()
+            .fetchall()
+        )
+        return [dict(row) for row in rows]
+
+    async def redirect_canonical_name(
+        self, from_name: str, to_name: str
+    ) -> tuple[int, int]:
+        """将指向 from_name 的映射统一改指向 to_name；若产生自环映射则直接删除。
+
+        返回 (更新条数, 删除的自环映射条数)。
+        """
+        existing = await self.list_aliases_pointing_to(from_name)
+        if not existing:
+            return 0, 0
+
+        self_removed = 0
+        # 避免改名后出现 to_name -> to_name 自环映射（严格区分大小写）
+        if any(row["alias_name"] == to_name for row in existing):
+            del_res = await self.session.execute(
+                text(
+                    "delete from player_alias_map "
+                    "where alias_name = :to_name "
+                    "  and alias_name = :to_name collate utf8mb4_bin "
+                    "  and canonical_name = :from_name "
+                    "  and canonical_name = :from_name collate utf8mb4_bin"
+                ),
+                {"to_name": to_name, "from_name": from_name},
+            )
+            self_removed = int(del_res.rowcount or 0)
+
+        upd_res = await self.session.execute(
+            text(
+                "update player_alias_map set canonical_name = :to_name "
+                "where canonical_name = :from_name "
+                "  and canonical_name = :from_name collate utf8mb4_bin "
+                "  and not (alias_name = :to_name and alias_name = :to_name collate utf8mb4_bin)"
+            ),
+            {"from_name": from_name, "to_name": to_name},
+        )
+        return int(upd_res.rowcount or 0), self_removed
+
     async def load_alias_map(self) -> dict[str, str]:
         """整表载入为 {曾用名: 标准名} 字典，供采集消歧批量应用"""
         rows = await self.session.execute(

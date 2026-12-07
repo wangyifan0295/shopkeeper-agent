@@ -12,7 +12,6 @@
     uv run python -m unittest app/scripts/test_admin_phase2.py
 """
 
-import asyncio
 import json
 import unittest
 from contextlib import asynccontextmanager
@@ -21,6 +20,7 @@ from typing import Any
 from fastapi import HTTPException
 
 from app.repositories.mysql.admin.admin_ingest_repository import (
+    NAME_RESOLUTION_WARNINGS,
     resolve_season_for_match,
     sync_duplicate_warnings,
 )
@@ -55,7 +55,109 @@ class _FakeDWRepo:
         return name in self.lords
 
     async def player_name_exists(self, name: str) -> bool:
+        if self.matches:
+            return any(
+                seat["player_name"] == name
+                for match in self.matches.values()
+                for seat in match.get("players", [])
+            )
         return name in self.player_names
+
+    async def player_name_exists_exact(self, name: str) -> bool:
+        return await self.player_name_exists(name)
+
+    async def list_known_player_names(self) -> set[str]:
+        if self.matches:
+            return {
+                seat["player_name"]
+                for match in self.matches.values()
+                for seat in match.get("players", [])
+            }
+        return set(self.player_names)
+
+    async def get_player_match_count(self, name: str) -> int:
+        return sum(
+            1
+            for match in self.matches.values()
+            for seat in match.get("players", [])
+            if seat["player_name"] == name
+        )
+
+    async def list_players_summary(self) -> list[dict]:
+        stats: dict[str, dict[str, Any]] = {}
+        for match in self.matches.values():
+            for seat in match.get("players", []):
+                name = seat["player_name"]
+                item = stats.setdefault(
+                    name,
+                    {
+                        "player_name": name,
+                        "matches": 0,
+                        "wins": 0,
+                        "place_sum": 0,
+                        "last_match_date": "",
+                    },
+                )
+                item["matches"] += 1
+                if seat["final_place"] == 1:
+                    item["wins"] += 1
+                item["place_sum"] += seat["final_place"]
+                item["last_match_date"] = max(
+                    item["last_match_date"], str(match["match_date"])
+                )
+        return [
+            {
+                "player_name": item["player_name"],
+                "matches": item["matches"],
+                "wins": item["wins"],
+                "win_rate": round(item["wins"] / item["matches"] * 100, 1),
+                "avg_place": round(item["place_sum"] / item["matches"], 2),
+                "last_match_date": item["last_match_date"],
+            }
+            for item in stats.values()
+        ]
+
+    async def merge_preview(
+        self, from_name: str, to_name: str
+    ) -> tuple[list[dict], list[dict]]:
+        affected = []
+        conflicts = []
+        for match in self.matches.values():
+            players = match.get("players", [])
+            has_from = [s for s in players if s["player_name"] == from_name]
+            has_to = any(s["player_name"] == to_name for s in players)
+            for seat in has_from:
+                affected.append(
+                    {
+                        "match_id": match["match_id"],
+                        "seat": seat["seat"],
+                        "season": match["season"],
+                        "match_date": match["match_date"],
+                    }
+                )
+            if has_from and has_to:
+                conflicts.append(
+                    {
+                        "match_id": match["match_id"],
+                        "match_date": match["match_date"],
+                    }
+                )
+        return affected, conflicts
+
+    async def merge_execute_rows(self, from_name: str, to_name: str) -> list[dict]:
+        snapshot = []
+        for match in self.matches.values():
+            for seat in match.get("players", []):
+                if seat["player_name"] == from_name:
+                    snapshot.append(
+                        {
+                            "match_id": match["match_id"],
+                            "seat": seat["seat"],
+                            "old_name": from_name,
+                        }
+                    )
+                    seat["player_name"] = to_name
+        return snapshot
 
     async def match_exists(self, match_id: str) -> bool:
         return match_id in self.matches
@@ -106,6 +208,87 @@ class _FakeIngestRepo:
     ) -> None:
         self.rows[match_id]["seats"] = seats
         self.rows[match_id]["has_warning"] = has_warning
+
+    async def count_pending_player_hits(self) -> dict[str, int]:
+        counts: dict[str, int] = {}
+        for row in self.rows.values():
+            if row.get("status", "pending") != "pending":
+                continue
+            for name in {s["player_name"] for s in row["seats"]}:
+                counts[name] = counts.get(name, 0) + 1
+        return counts
+
+    async def rename_pending_player(
+        self, from_name: str, to_name: str, known_players: set[str]
+    ) -> int:
+        updated = 0
+        for row in self.rows.values():
+            if row.get("status", "pending") != "pending":
+                continue
+            changed = False
+            for seat in row["seats"]:
+                if seat["player_name"] != from_name:
+                    continue
+                seat["player_name"] = to_name
+                warnings = [
+                    w
+                    for w in seat.get("warnings", [])
+                    if w not in NAME_RESOLUTION_WARNINGS
+                ]
+                if to_name not in known_players:
+                    warnings.append("new_player")
+                seat["warnings"] = warnings
+                changed = True
+            if changed:
+                row["has_warning"] = sync_duplicate_warnings(row["seats"])
+                updated += 1
+        return updated
+
+
+class _FakeAliasRepo:
+    def __init__(self) -> None:
+        self.session = _FakeSession()
+        self.aliases: dict[str, dict[str, str]] = {}
+
+    async def list_aliases(self, keyword: str = "") -> list[dict]:
+        return list(self.aliases.values())
+
+    async def get_alias(self, alias_name: str) -> dict | None:
+        row = self.aliases.get(alias_name)
+        return dict(row) if row is not None else None
+
+    async def delete_alias(self, alias_name: str) -> None:
+        self.aliases.pop(alias_name, None)
+
+    async def list_aliases_pointing_to(self, canonical_name: str) -> list[dict]:
+        return [
+            dict(row)
+            for row in self.aliases.values()
+            if row["canonical_name"] == canonical_name
+        ]
+
+    async def upsert_alias(
+        self, alias_name: str, canonical_name: str, note: str = ""
+    ) -> None:
+        self.aliases[alias_name] = {
+            "alias_name": alias_name,
+            "canonical_name": canonical_name,
+            "note": note,
+        }
+
+    async def redirect_canonical_name(
+        self, from_name: str, to_name: str
+    ) -> tuple[int, int]:
+        self_removed = 0
+        updated = 0
+        if to_name in self.aliases and self.aliases[to_name]["canonical_name"] == from_name:
+            del self.aliases[to_name]
+            self_removed = 1
+        for row in self.aliases.values():
+            if row["canonical_name"] == from_name:
+                row["canonical_name"] = to_name
+                updated += 1
+        return updated, self_removed
 
 
 class _FakeAuditRepo:
@@ -402,6 +585,130 @@ class AdminPhase2UnitTests(unittest.IsolatedAsyncioTestCase):
         ok = await service.restore_audit_log(11, self.auth)
         self.assertTrue(ok["restored"])
         self.assertEqual(dw_repo.matches["m3"]["players"][0]["player_name"], "Q1")
+
+    async def test_player_list_and_rename_with_alias_and_staging_sync(self) -> None:
+        """参赛选手名单统计、直接改新名、映射自环清理与同场冲突拦截"""
+        dw_repo = _FakeDWRepo()
+        alias_repo = _FakeAliasRepo()
+        ingest_repo = _FakeIngestRepo()
+        audit_repo = _FakeAuditRepo()
+        # 模拟生产环境同一 admin session（验证隐式事务不会冲突）
+        ingest_repo.session = alias_repo.session
+        service = AdminDWService(dw_repo, audit_repo, alias_repo, ingest_repo)
+
+        dw_repo.matches["m1"] = {
+            "match_id": "m1",
+            "season": "S1",
+            "match_date": "2026-12-05",
+            "slot_hour": 20,
+            "banned_faction": None,
+            "players": [
+                {"seat": 1, "player_name": "云深旧名", "lord_name": "阿离", "final_place": 1},
+                {"seat": 2, "player_name": "乙", "lord_name": "镜", "final_place": 2},
+                {"seat": 3, "player_name": "丙", "lord_name": "白歌", "final_place": 3},
+                {"seat": 4, "player_name": "丁", "lord_name": "马可", "final_place": 4},
+                {"seat": 5, "player_name": "戊", "lord_name": "香香", "final_place": 5},
+                {"seat": 6, "player_name": "己", "lord_name": "玉环", "final_place": 6},
+            ],
+        }
+        await alias_repo.upsert_alias("小号1", "云深旧名")
+        await alias_repo.upsert_alias("云深2026", "云深旧名")
+        ingest_repo.rows["m_pending"] = {
+            "match_id": "m_pending",
+            "status": "pending",
+            "has_warning": 0,
+            "seats": [
+                {"seat": 1, "player_name": "云深旧名", "lord_name": "阿离", "warnings": []},
+                {"seat": 2, "player_name": "丙", "lord_name": "镜", "warnings": []},
+            ],
+        }
+
+        # 1) 列表应展示聚合统计、关联曾用名与待审命中数
+        page = await service.list_players(sort_by="matches_asc")
+        self.assertEqual(page["total_players"], 6)
+        self.assertEqual(page["low_match_players"], 6)
+        target_row = next(r for r in page["rows"] if r["player_name"] == "云深旧名")
+        self.assertEqual(target_row["wins"], 1)
+        self.assertEqual(target_row["pending_hits"], 1)
+        self.assertEqual(sorted(target_row["aliases"]), ["云深2026", "小号1"])
+
+        # 2) 改名预检：目标是库外新名 -> rename 模式
+        preview = await service.rename_player_preview("云深旧名", "云深2026")
+        self.assertEqual(preview["mode"], "rename")
+        self.assertEqual(preview["affected_count"], 1)
+        self.assertEqual(preview["alias_count"], 2)
+        self.assertEqual(preview["pending_hits"], 1)
+        self.assertFalse(preview["has_conflict"])
+
+        # 3) 执行改名：dw 座位改名 + 清理自环(云深2026->云深旧名) + 重定向小号1 + 保留原名映射 + 刷新待审
+        res = await service.rename_player_execute(
+            "云深旧名",
+            "云深2026",
+            sync_aliases=True,
+            keep_alias=True,
+            sync_staging=True,
+            auth=self.auth,
+        )
+        self.assertEqual(res["mode"], "rename")
+        self.assertEqual(res["merged_rows"], 1)
+        self.assertEqual(res["alias_updated"], 1)
+        self.assertEqual(res["staging_updated"], 1)
+        self.assertEqual(dw_repo.matches["m1"]["players"][0]["player_name"], "云深2026")
+        self.assertEqual(alias_repo.aliases["小号1"]["canonical_name"], "云深2026")
+        self.assertEqual(alias_repo.aliases["云深旧名"]["canonical_name"], "云深2026")
+        self.assertEqual(
+            ingest_repo.rows["m_pending"]["seats"][0]["player_name"], "云深2026"
+        )
+        self.assertEqual(audit_repo.written[-1]["action"], "player.rename")
+
+        # 4) 合并同场冲突检测（m1 中 云深2026 与 乙 同场）
+        conflict_preview = await service.rename_player_preview("云深2026", "乙")
+        self.assertEqual(conflict_preview["mode"], "merge")
+        self.assertTrue(conflict_preview["has_conflict"])
+        with self.assertRaises(HTTPException) as ctx:
+            await service.rename_player_execute(
+                "云深2026", "乙", auth=self.auth
+            )
+        self.assertEqual(ctx.exception.status_code, 409)
+
+        # 5) 审计流水支持一键还原 player.rename（含映射表回滚）
+        rename_audit = audit_repo.written[-1]
+        audit_repo.logs[99] = {
+            "id": 99,
+            "action": rename_audit["action"],
+            "target_type": "player",
+            "target_id": "云深2026",
+            "before_json": json.dumps(
+                {
+                    **rename_audit["before"],
+                    "rows": [
+                        {
+                            "match_id": "m1",
+                            "seat": 1,
+                            "old_name": "云深旧名",
+                            "current_in_db": "云深2026",
+                        }
+                    ],
+                },
+                ensure_ascii=False,
+            ),
+        }
+        restored = await service.restore_audit_log(99, self.auth)
+        self.assertTrue(restored["restored"])
+        self.assertEqual(restored["action"], "player.rename.restore")
+        self.assertEqual(restored["detail"]["restored_aliases"], 3)
+        self.assertNotIn("云深旧名", alias_repo.aliases)
+        self.assertEqual(alias_repo.aliases["小号1"]["canonical_name"], "云深旧名")
+        self.assertEqual(alias_repo.aliases["云深2026"]["canonical_name"], "云深旧名")
+
+        # 6) 纯改大小写（即使 player_name_exists 大小写不敏感也不误判冲突）
+        dw_repo.matches["m1"]["players"][1]["player_name"] = "xiao"
+        case_preview = await service.rename_player_preview("xiao", "Xiao")
+        self.assertEqual(case_preview["mode"], "rename")
+        self.assertFalse(case_preview["has_conflict"])
+        case_res = await service.rename_player_execute("xiao", "Xiao", auth=self.auth)
+        self.assertEqual(case_res["mode"], "rename")
+        self.assertEqual(dw_repo.matches["m1"]["players"][1]["player_name"], "Xiao")
 
 
 if __name__ == "__main__":

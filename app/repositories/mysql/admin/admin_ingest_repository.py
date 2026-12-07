@@ -293,6 +293,77 @@ class AdminIngestRepository:
                 refreshed += 1
         return refreshed
 
+    async def count_pending_player_hits(self) -> dict[str, int]:
+        """统计所有待审（pending）对局中每位选手命中的场次数"""
+        counts: dict[str, int] = {}
+        rows = (
+            await self.session.execute(
+                text(
+                    "select seats_json from ingest_staging_match "
+                    "where status = 'pending'"
+                )
+            )
+        ).fetchall()
+        for (seats_json,) in rows:
+            seats: list[dict] = json.loads(seats_json)
+            seen = {
+                str(seat.get("player_name", "")).strip()
+                for seat in seats
+                if str(seat.get("player_name", "")).strip()
+            }
+            for name in seen:
+                counts[name] = counts.get(name, 0) + 1
+        return counts
+
+    async def rename_pending_player(
+        self, from_name: str, to_name: str, known_players: set[str]
+    ) -> int:
+        """选手改名/合并后，联动替换所有待审（pending）对局中的同名座位并重算告警"""
+        updated = 0
+        rows = (
+            await self.session.execute(
+                text(
+                    "select match_id, seats_json from ingest_staging_match "
+                    "where status = 'pending'"
+                )
+            )
+        ).fetchall()
+        for match_id, seats_json in rows:
+            seats: list[dict] = json.loads(seats_json)
+            changed = False
+            for seat in seats:
+                if str(seat.get("player_name", "")) != from_name:
+                    continue
+                seat.setdefault("origin_name", from_name)
+                seat["assigned_from"] = from_name
+                seat["player_name"] = to_name
+                seat["source"] = "manual"
+                warnings = [
+                    w
+                    for w in seat.get("warnings", [])
+                    if w not in NAME_RESOLUTION_WARNINGS
+                ]
+                if to_name not in known_players:
+                    warnings.append("new_player")
+                seat["warnings"] = warnings
+                changed = True
+            if changed:
+                new_has_warning = sync_duplicate_warnings(seats)
+                await self.session.execute(
+                    text(
+                        "update ingest_staging_match "
+                        "set seats_json = :seats_json, has_warning = :has_warning "
+                        "where match_id = :id"
+                    ),
+                    {
+                        "seats_json": json.dumps(seats, ensure_ascii=False),
+                        "has_warning": new_has_warning,
+                        "id": match_id,
+                    },
+                )
+                updated += 1
+        return updated
+
     async def recheck_pending_warnings(
         self,
         *,
