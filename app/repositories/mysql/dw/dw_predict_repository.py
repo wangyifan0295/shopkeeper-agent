@@ -206,6 +206,7 @@ class DWPredictRepository:
                 select
                     player_name,
                     count(*) as matches,
+                    sum(final_place = 1) as wins,
                     round(sum(final_place = 1) / count(*) * 100, 1) as win_rate,
                     round(avg(final_place), 2) as avg_place,
                     round(
@@ -219,6 +220,7 @@ class DWPredictRepository:
             select
                 ap.player_name as name,
                 coalesce(ss.matches, 0) as matches,
+                coalesce(ss.wins, 0) as wins,
                 coalesce(ss.win_rate, 0) as win_rate,
                 coalesce(ss.avg_place, 0) as avg_place,
                 coalesce(ss.recent_win_rate, 0) as recent_win_rate
@@ -235,6 +237,7 @@ class DWPredictRepository:
             {
                 "name": str(row["name"]),
                 "matches": int(row["matches"] or 0),
+                "wins": int(row["wins"] or 0),
                 "win_rate": _to_float(row["win_rate"]),
                 "avg_place": _to_float(row["avg_place"]),
                 "recent_win_rate": _to_float(row["recent_win_rate"]),

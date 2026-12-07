@@ -158,7 +158,7 @@ export function PredictView({
       (options?.players ?? []).map((p) => ({
         value: p.name,
         label: p.name,
-        meta: `${p.matches}场 · 均${p.avg_place.toFixed(1)}`,
+        meta: `${p.matches}场 · ${p.wins ?? 0}鸡 · 均${p.avg_place.toFixed(1)}`,
       })),
     [options],
   );
@@ -894,6 +894,9 @@ export function PredictView({
                             {matchedPlayer.matches > 0 ? (
                               <>
                                 <span className="num text-muted">{matchedPlayer.matches}场</span>
+                                <span className="num rounded-pill border border-rule bg-paper-2 px-1.5 py-0.5 font-medium text-ink">
+                                  {matchedPlayer.wins ?? 0}鸡
+                                </span>
                                 <span
                                   className={cn(
                                     "num",
@@ -902,7 +905,7 @@ export function PredictView({
                                       : "font-medium text-ink",
                                   )}
                                 >
-                                  {matchedPlayer.win_rate.toFixed(1)}%鸡
+                                  {matchedPlayer.win_rate.toFixed(1)}%
                                 </span>
                                 <span className="num text-muted">
                                   均{matchedPlayer.avg_place.toFixed(1)}

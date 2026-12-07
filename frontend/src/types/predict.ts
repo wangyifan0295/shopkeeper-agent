@@ -20,6 +20,7 @@ export type PredictLordOption = {
 export type PredictPlayerOption = {
   name: string;
   matches: number;
+  wins: number;
   win_rate: number;
   avg_place: number;
   recent_win_rate: number;
