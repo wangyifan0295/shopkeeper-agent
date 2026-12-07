@@ -45,6 +45,7 @@ export function SearchableCombobox({
   const [activeIndex, setActiveIndex] = useState(0);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
 
   // 外部重置或一键载入历史对局时同步输入框文案
   useEffect(() => {
@@ -79,11 +80,20 @@ export function SearchableCombobox({
 
   const filtered = useMemo(() => {
     const q = trimmedQuery.toLowerCase();
-    // 刚打开且输入框内容就是当前选中值时，展示全量热门列表方便切换
+    // 刚打开且输入框内容就是当前选中值时，展示全量热门列表方便切换；
+    // 若当前值已匹配库内选项，直接将其置顶到第 1 行，避免被 maxVisible 截断或沉在底部不可见
     const effectiveQ = open && trimmedQuery === value ? "" : q;
-    const matched = effectiveQ
-      ? options.filter((opt) => opt.label.toLowerCase().includes(effectiveQ))
-      : options;
+    if (!effectiveQ) {
+      const selectedOpt = value ? options.find((opt) => opt.value === value) : undefined;
+      if (selectedOpt) {
+        const rest = options
+          .filter((opt) => opt.value !== value)
+          .slice(0, Math.max(0, maxVisible - 1));
+        return [selectedOpt, ...rest];
+      }
+      return options.slice(0, maxVisible);
+    }
+    const matched = options.filter((opt) => opt.label.toLowerCase().includes(effectiveQ));
     return matched.slice(0, maxVisible);
   }, [options, trimmedQuery, open, value, maxVisible]);
 
@@ -99,8 +109,16 @@ export function SearchableCombobox({
     !(disabledValues && disabledValues.has(trimmedQuery));
 
   useEffect(() => {
-    setActiveIndex(0);
-  }, [trimmedQuery, open]);
+    if (!open) return;
+    const enabledOptions = filtered.filter(
+      (opt) => !(disabledValues && disabledValues.has(opt.value) && opt.value !== value),
+    );
+    const selectedIdx = value ? enabledOptions.findIndex((opt) => opt.value === value) : -1;
+    setActiveIndex(selectedIdx >= 0 ? (canUseCustom ? selectedIdx + 1 : selectedIdx) : 0);
+    if (listRef.current) {
+      listRef.current.scrollTop = 0;
+    }
+  }, [trimmedQuery, open, filtered, disabledValues, value, canUseCustom]);
 
   const commitValue = (nextValue: string) => {
     onChange(nextValue);
@@ -223,6 +241,7 @@ export function SearchableCombobox({
 
       {open && (
         <div
+          ref={listRef}
           role="listbox"
           aria-label={ariaLabel}
           className="absolute left-0 right-0 top-full z-[320] mt-1.5 max-h-64 overflow-y-auto overscroll-contain rounded-well border border-rule bg-paper-2 p-1 shadow-card"
@@ -273,9 +292,11 @@ export function SearchableCombobox({
                       "flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-sm transition",
                       isDisabled
                         ? "cursor-not-allowed opacity-45"
-                        : isHighlighted || isSelected
-                          ? "bg-paper-3 text-ink"
-                          : "text-ink-2 hover:bg-paper-3 hover:text-ink",
+                        : isSelected
+                          ? "bg-[color-mix(in_oklab,var(--color-accent)_14%,transparent)] text-ink ring-1 ring-inset ring-[color-mix(in_oklab,var(--color-accent)_45%,transparent)]"
+                          : isHighlighted
+                            ? "bg-paper-3 text-ink"
+                            : "text-ink-2 hover:bg-paper-3 hover:text-ink",
                     )}
                   >
                     <span className="flex min-w-0 items-center gap-1.5 truncate">
@@ -286,7 +307,12 @@ export function SearchableCombobox({
                         <Check className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
                       )}
                     </span>
-                    <span className="num shrink-0 text-xs text-ink-2">
+                    <span
+                      className={cn(
+                        "num shrink-0 text-xs",
+                        isSelected ? "font-medium text-ink" : "text-ink-2",
+                      )}
+                    >
                       {isDisabled ? "已入座" : (opt.meta ?? "")}
                     </span>
                   </button>
