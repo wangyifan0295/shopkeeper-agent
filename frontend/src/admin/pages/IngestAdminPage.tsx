@@ -30,7 +30,7 @@ import {
   Tooltip,
   Typography,
 } from "antd";
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   assignStagingSeat,
   commitStaging,
@@ -149,8 +149,12 @@ export function IngestAdminPage() {
   useEffect(() => {
     fetchPublicPlayerOptions()
       .then(setPlayers)
-      .catch(() => undefined);
-  }, []);
+      .catch((error) => {
+        message.error(
+          error instanceof Error ? error.message : "历史选手字典加载失败",
+        );
+      });
+  }, [message]);
 
   const handleFetch = async () => {
     setFetching(true);
@@ -507,14 +511,21 @@ function AssignPopover({
   children: ReactNode;
 }) {
   const [playerName, setPlayerName] = useState(seat.player_name);
+  const [hasTyped, setHasTyped] = useState(false);
   const [saving, setSaving] = useState(false);
   const [open, setOpen] = useState(false);
   const { message } = AntdApp.useApp();
 
-  // 打开浮层时重置为当前座位名，避免上次残留
+  const playerOptions = useMemo(
+    () => players.map((name) => ({ value: name })),
+    [players],
+  );
+
+  // 打开浮层时重置为当前座位名，且未键入前先展示完整历史选手列表
   const handleOpenChange = (next: boolean) => {
     if (next) {
       setPlayerName(seat.player_name);
+      setHasTyped(false);
     }
     setOpen(next);
   };
@@ -548,10 +559,22 @@ function AssignPopover({
           </Text>
           <AutoComplete
             style={{ width: "100%" }}
+            allowClear
             value={playerName}
-            onChange={setPlayerName}
-            options={players.map((name) => ({ value: name }))}
-            filterOption={(input, option) => (option?.value ?? "").includes(input)}
+            onChange={(value) => {
+              setPlayerName(value ?? "");
+              setHasTyped(true);
+            }}
+            options={playerOptions}
+            filterOption={(input, option) => {
+              if (!hasTyped) return true;
+              const keyword = input.trim().toLowerCase();
+              if (!keyword) return true;
+              return (option?.value ?? "").toLowerCase().includes(keyword);
+            }}
+            getPopupContainer={(trigger) =>
+              trigger.parentElement ?? document.body
+            }
             placeholder="输入或选择真实选手"
           />
           <Space style={{ justifyContent: "flex-end", width: "100%" }}>
