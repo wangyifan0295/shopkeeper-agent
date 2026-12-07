@@ -54,10 +54,10 @@ export function getLordAvatarSrc(lord: string): string | null {
 type LordAvatarSize = "xs" | "sm" | "md" | "lg";
 
 const SIZE_CLASS: Record<LordAvatarSize, string> = {
-  xs: "h-5 w-5 text-[10px] rounded-md",
-  sm: "h-6 w-6 text-xs rounded-lg",
-  md: "h-8 w-8 text-xs rounded-lg",
-  lg: "h-12 w-12 text-sm rounded-xl",
+  xs: "h-6 w-6 text-[11px]",
+  sm: "h-8 w-8 text-xs",
+  md: "h-10 w-10 text-sm",
+  lg: "h-16 w-16 text-base",
 };
 
 type LordAvatarProps = {
@@ -79,7 +79,7 @@ export function LordAvatar({ lord, size = "sm", className }: LordAvatarProps) {
       <span
         aria-hidden="true"
         className={cn(
-          "inline-flex shrink-0 items-center justify-center border font-semibold select-none",
+          "inline-flex shrink-0 items-center justify-center rounded-full border font-semibold select-none",
           SIZE_CLASS[size],
           fallbackTone(lord),
           className,
@@ -98,7 +98,7 @@ export function LordAvatar({ lord, size = "sm", className }: LordAvatarProps) {
       decoding="async"
       onError={() => setFailed(true)}
       className={cn(
-        "shrink-0 border border-rule/80 bg-paper-3 object-cover object-center select-none",
+        "shrink-0 rounded-full border border-rule/80 bg-paper-3 object-cover object-center select-none",
         SIZE_CLASS[size],
         className,
       )}

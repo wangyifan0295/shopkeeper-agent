@@ -157,7 +157,7 @@ export function SearchableCombobox({
     <div ref={containerRef} className={cn("relative min-w-0", className)}>
       <div
         className={cn(
-          "flex h-10 items-center rounded-well border bg-paper-2 transition",
+          "flex h-12 items-center rounded-well border bg-paper-2 transition",
           open
             ? "border-accent shadow-[0_0_0_2px_color-mix(in_oklab,var(--color-focus)_30%,transparent)]"
             : value

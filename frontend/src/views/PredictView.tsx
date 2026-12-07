@@ -16,6 +16,7 @@ import {
   Sparkles,
   Swords,
   Target,
+  TrendingUp,
   Trophy,
 } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -159,6 +160,11 @@ export function PredictView({
         label: p.name,
         meta: `${p.matches}场 · 均${p.avg_place.toFixed(1)}`,
       })),
+    [options],
+  );
+
+  const playerMap = useMemo(
+    () => new Map((options?.players ?? []).map((p) => [p.name, p])),
     [options],
   );
 
@@ -855,16 +861,20 @@ export function PredictView({
               <div className="mt-4 grid grid-cols-1 gap-3.5 md:grid-cols-2">
                 {seats.map((seatItem, idx) => {
                   const mirrorCount = seatItem.lord ? (lordCountMap.get(seatItem.lord) ?? 0) : 0;
-                  const isKnownPlayer = Boolean(
-                    seatItem.player &&
-                      options?.players.some((p) => p.name === seatItem.player.trim()),
+                  const trimmedPlayer = seatItem.player.trim();
+                  const matchedPlayer = trimmedPlayer ? playerMap.get(trimmedPlayer) : undefined;
+                  const isKnownPlayer = Boolean(matchedPlayer);
+                  const isHot = Boolean(
+                    matchedPlayer &&
+                      matchedPlayer.matches > 0 &&
+                      matchedPlayer.recent_win_rate >= 25,
                   );
                   return (
                     <div
                       key={seatItem.seat}
                       className="flex flex-col gap-2.5 rounded-well border border-rule bg-paper p-3.5"
                     >
-                      <div className="flex items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex items-center gap-2">
                           <span className="num inline-flex h-6 w-6 items-center justify-center rounded-pill bg-paper-3 text-xs font-semibold text-ink">
                             {seatItem.seat}
@@ -872,12 +882,53 @@ export function PredictView({
                           <span className="text-xs font-medium text-ink-2">
                             {seatItem.seat} 号位
                           </span>
-                          {seatItem.player && !isKnownPlayer && (
+                          {trimmedPlayer && !isKnownPlayer && (
                             <span className="pill-tag">新选手 · 默认先验</span>
                           )}
+                          {mirrorCount >= 2 && (
+                            <span className="chip-accent">撞棋手 ×{mirrorCount}</span>
+                          )}
                         </div>
-                        {mirrorCount >= 2 && (
-                          <span className="chip-accent">撞棋手 ×{mirrorCount}</span>
+                        {matchedPlayer && (
+                          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                            {matchedPlayer.matches > 0 ? (
+                              <>
+                                <span className="num text-muted">{matchedPlayer.matches}场</span>
+                                <span
+                                  className={cn(
+                                    "num",
+                                    matchedPlayer.win_rate >= 20
+                                      ? "font-semibold text-accent"
+                                      : "font-medium text-ink",
+                                  )}
+                                >
+                                  {matchedPlayer.win_rate.toFixed(1)}%鸡
+                                </span>
+                                <span className="num text-muted">
+                                  均{matchedPlayer.avg_place.toFixed(1)}
+                                </span>
+                                {isHot && (
+                                  <span
+                                    className="rounded-pill bg-accent/15 px-1.5 py-0.5 text-[11px] font-medium text-accent"
+                                    title={`近 8 场吃鸡率 ${matchedPlayer.recent_win_rate.toFixed(1)}%`}
+                                  >
+                                    近热
+                                  </span>
+                                )}
+                              </>
+                            ) : (
+                              <span className="text-muted">本季0场</span>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => onSelectPlayer(matchedPlayer.name)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-rule bg-paper-2 px-2 py-0.5 text-xs font-medium text-accent transition hover:border-accent hover:bg-paper-3"
+                              title={`查看 ${matchedPlayer.name} 的名次构成、近 8 场吃鸡走势与常用棋手`}
+                            >
+                              <TrendingUp className="h-3 w-3" aria-hidden="true" />
+                              {matchedPlayer.matches > 0 ? "吃鸡图" : "档案"}
+                            </button>
+                          </div>
                         )}
                       </div>
 

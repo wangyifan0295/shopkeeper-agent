@@ -83,7 +83,7 @@ export function LordPicker({
     <div ref={containerRef} className={cn("relative min-w-0", className)}>
       <div
         className={cn(
-          "flex h-11 items-center gap-2 rounded-well border bg-paper-2 pl-1.5 pr-1 transition",
+          "flex h-12 items-center gap-2 rounded-well border bg-paper-2 pl-1.5 pr-1 transition",
           open
             ? "border-accent shadow-[0_0_0_2px_color-mix(in_oklab,var(--color-focus)_30%,transparent)]"
             : value
@@ -100,7 +100,7 @@ export function LordPicker({
         >
           {value ? (
             <>
-              <LordAvatar lord={value} size="md" className="border-accent/35" />
+              <LordAvatar lord={value} size="md" className="border-accent/45" />
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-sm font-semibold leading-tight text-ink">
                   {value}
@@ -118,7 +118,7 @@ export function LordPicker({
             <>
               <span
                 aria-hidden="true"
-                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-dashed border-rule bg-paper text-muted"
+                className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-dashed border-rule bg-paper text-muted"
               >
                 <Crown className="h-4 w-4" />
               </span>
@@ -160,9 +160,9 @@ export function LordPicker({
         <div
           role="dialog"
           aria-label={ariaLabel}
-          className="absolute right-0 top-full z-[340] mt-1.5 w-[min(92vw,340px)] rounded-well border border-rule bg-paper-2 p-2.5 shadow-card sm:w-[360px]"
+          className="absolute right-0 top-full z-[340] mt-1.5 w-[min(92vw,390px)] rounded-well border border-rule bg-paper-2 p-3 shadow-card sm:w-[410px]"
         >
-          <div className="mb-2 flex items-center gap-2 rounded-xl border border-rule bg-paper px-2.5 py-1.5 focus-within:border-accent">
+          <div className="mb-2.5 flex items-center gap-2 rounded-xl border border-rule bg-paper px-2.5 py-2 focus-within:border-accent">
             <Search className="h-3.5 w-3.5 shrink-0 text-muted" aria-hidden="true" />
             <input
               ref={searchRef}
@@ -188,7 +188,7 @@ export function LordPicker({
           {filtered.length === 0 ? (
             <p className="py-6 text-center text-xs text-muted">没有匹配的棋手</p>
           ) : (
-            <div className="grid max-h-72 grid-cols-3 gap-1.5 overflow-y-auto overscroll-contain pr-0.5">
+            <div className="grid max-h-96 grid-cols-3 gap-2 overflow-y-auto overscroll-contain pr-0.5">
               {filtered.map((item) => {
                 const isSelected = item.name === value;
                 const pickedCount = pickedCounts?.get(item.name) ?? 0;
@@ -200,7 +200,7 @@ export function LordPicker({
                     type="button"
                     onClick={() => handleSelect(item.name)}
                     className={cn(
-                      "group relative flex flex-col items-center gap-1 rounded-xl border px-1.5 py-2 text-center transition",
+                      "group relative flex flex-col items-center gap-1.5 rounded-xl border px-2 py-2.5 text-center transition",
                       isSelected
                         ? "border-accent bg-accent/12 text-ink shadow-[0_0_0_1px_color-mix(in_oklab,var(--color-accent)_40%,transparent)]"
                         : "border-rule/70 bg-paper text-ink-2 hover:border-accent/60 hover:bg-paper-3 hover:text-ink",
@@ -209,13 +209,13 @@ export function LordPicker({
                     {isSelected && (
                       <span
                         aria-hidden="true"
-                        className="absolute right-1 top-1 inline-flex h-4 w-4 items-center justify-center rounded-pill bg-accent text-accent-ink"
+                        className="absolute right-1.5 top-1.5 inline-flex h-4 w-4 items-center justify-center rounded-pill bg-accent text-accent-ink"
                       >
                         <Check className="h-2.5 w-2.5" />
                       </span>
                     )}
                     {!isSelected && otherPicked > 0 && (
-                      <span className="num absolute right-1 top-1 rounded-pill bg-paper-3 px-1 text-[10px] font-medium text-accent">
+                      <span className="num absolute right-1.5 top-1.5 rounded-pill bg-paper-3 px-1.5 text-[10px] font-medium text-accent">
                         ×{otherPicked}
                       </span>
                     )}
@@ -223,7 +223,7 @@ export function LordPicker({
                       lord={item.name}
                       size="lg"
                       className={cn(
-                        "transition-transform group-hover:scale-[1.04]",
+                        "transition-transform group-hover:scale-[1.06]",
                         isSelected && "border-accent",
                       )}
                     />
@@ -235,7 +235,7 @@ export function LordPicker({
                     >
                       {item.name}
                     </span>
-                    <span className="num w-full truncate text-[10px] leading-tight text-muted">
+                    <span className="num w-full truncate text-[11px] leading-tight text-muted">
                       {item.matches > 0 ? `${item.winRate.toFixed(0)}%鸡 · ${item.matches}场` : "暂无场次"}
                     </span>
                   </button>
