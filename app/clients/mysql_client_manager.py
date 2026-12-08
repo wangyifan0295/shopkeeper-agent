@@ -41,7 +41,11 @@ class MySQLClientManager:
         """初始化 Engine 和 Session 工厂"""
         # 创建异步 Engine，相当于先把“数据库连接能力”准备好
         self.engine = create_async_engine(
-            self._get_url(), pool_size=10, pool_pre_ping=True
+            self._get_url(),
+            pool_size=10,
+            pool_pre_ping=True,
+            # 主动回收空闲连接（远小于 MySQL 默认 8h wait_timeout），避免失效连接触发断连异常
+            pool_recycle=1800,
         )
         # 基于 Engine 创建 Session 工厂，后面真正查库时再拿 session
         self.session_factory = async_sessionmaker(
