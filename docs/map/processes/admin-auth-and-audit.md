@@ -14,7 +14,7 @@ produces: [../objects/domain/dw-schema.md, ../objects/backend/admin-services.md]
 保障 `/api/admin/*` 所有变更受单管理员强认证保护，且每次核心写操作均留痕可回滚。
 
 ## Input → Movement → Output
-输入为 `.env.admin` 凭据配置与管理员在 `/#admin` 提交的登录或业务变更请求。请求依次经过限流、Argon2id/JWT/CSRF 校验、`AdminDWService` 事务写库与审计快照落盘。输出为更新后的 `dw`/`admin` 数据、`admin.admin_audit_log` 记录以及失效后的预测缓存。
+输入为 `.env.admin` 凭据配置与管理员在 `/admin` 提交的登录或业务变更请求。请求依次经过限流、Argon2id/JWT/CSRF 校验、`AdminDWService` 事务写库与审计快照落盘。输出为更新后的 `dw`/`admin` 数据、`admin.admin_audit_log` 记录以及失效后的预测缓存。
 
 ## Why this shape
 采用 Fail-Closed 自检：`.env.admin` 缺失或非法时，所有 `/api/admin/*` 直接拒绝服务而非降级放行；内存限流器配合 systemd 单进程运行，零外部 Redis 依赖，适配 4G 服务器。
@@ -32,7 +32,7 @@ produces: [../objects/domain/dw-schema.md, ../objects/backend/admin-services.md]
 ## Surfaces
 | Surface | Role |
 | --- | --- |
-| 管理端 `/#admin` | 登录与全部写操作入口 |
+| 管理端 `/admin` | 登录与全部写操作入口 |
 | 宿主机 `.env.admin` | 凭据唯一来源（不进容器） |
 
 ## See

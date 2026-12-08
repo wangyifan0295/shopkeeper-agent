@@ -6,7 +6,7 @@
 ## 名称消歧
 - `shopkeeper-agent`（仓库名）= 万象棋数据工作台服务器版（`feature/wanxiang-chess-server`）
 - `dw` 库 = 数仓业务库（5 张维表/事实表）；`admin` 库 = 管理端独立库（审计/映射/采集暂存）
-- 前台工作台 = `frontend/src/views/`；管理端 = `frontend/src/admin/`（`/#admin` 懒加载）
+- 前台工作台 = `frontend/src/views/`；管理端 = `frontend/src/admin/`（`/admin` 懒加载）
 - 历史设计参考 = [../plans/admin-management-plan.md](../plans/admin-management-plan.md)、[../plans/admin-phase2-plan.md](../plans/admin-phase2-plan.md)（已落地，仅作设计溯源）
 
 ## 导航表

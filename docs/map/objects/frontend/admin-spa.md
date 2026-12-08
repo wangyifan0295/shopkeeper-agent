@@ -1,7 +1,7 @@
 ---
 type: object
 title: 前端管理端 SPA
-description: 通过 /#admin 懒加载隔离的 Ant Design 管理后台（5 个页面）
+description: 通过 /admin 懒加载隔离的 Ant Design 管理后台（5 个页面）
 cluster: frontend
 universe: live
 status: verified
@@ -12,7 +12,7 @@ entity: frontend/src/admin/AdminApp.tsx
 
 # 前端管理端 SPA（`frontend/src/admin/`）
 
-通过 `/#admin` 入口按需懒加载的独立管理子应用，提供单管理员登录、维表管理、采集审核台、对局维护与审计日志回滚界面。
+通过 `/admin` 入口按需懒加载的独立管理子应用，提供单管理员登录、维表管理、采集审核台、对局维护与审计日志回滚界面。
 
 ## Why this shape
 管理端表格与表单交互复杂，选用 Ant Design 提升开发效率；放在独立 `admin/` 目录并经 `main.tsx` 懒加载，使前台访客完全不承担 AntD 的包体积。
@@ -27,7 +27,7 @@ Citations: `frontend/src/admin/AdminApp.tsx:1`, `frontend/src/admin/adminApi.ts:
 
 ## Connected to
 - **owns:** 管理端 UI 状态、CSRF 请求头注入与表单校验
-- **owned-by:** `frontend/src/main.tsx`（`/#admin` 懒加载分支）
+- **owned-by:** `frontend/src/main.tsx`（`/admin` 懒加载分支）
 - **joins:** [API 路由与依赖注入](../backend/api-routers.md)（`/api/admin/*`）、[管理端核心写服务与认证](../backend/admin-services.md)
 - **looks-like-but-is-not:** [前台工作台](workbench-views.md)（独立样式 `admin.css` 与独立 API 封装）
 
@@ -38,7 +38,7 @@ Citations: `frontend/src/admin/AdminApp.tsx:1`, `frontend/src/admin/adminApi.ts:
 ## Surfaces
 | Surface | Role |
 | --- | --- |
-| 浏览器 `http://<host>/#admin` | 单管理员后台操作入口 |
+| 浏览器 `http://<host>:8080/admin` | 单管理员后台操作入口 |
 
 ## See
 - Source: [frontend/src/admin/AdminApp.tsx](../../../../frontend/src/admin/AdminApp.tsx)

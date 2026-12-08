@@ -32,7 +32,7 @@
 ## 🏗️ 系统架构
 
 ```text
-浏览器 ──► nginx :80（同源反代）
+浏览器 ──► nginx :8080（同源反代）
              ├── 静态文件 → frontend/dist（React 19 + Vite + Tailwind）
              └── /api/*   → uvicorn 127.0.0.1:8000（systemd 常驻，单进程）
                                ├── 前台只读链路 → MySQL dw 库（wxq_dw_readonly，物理只读账号）
@@ -55,7 +55,7 @@ Docker：仅 mysql 8.0 一个容器（127.0.0.1:3306）
 - **棋手榜**：23 位棋手的吃鸡率 / 前三率 / 登场次数
 - **对局记录**：按赛季 / 阵营 / 选手筛选，行内展开六人战果
 
-**管理端（`/#admin` 入口）**
+**管理端（`/admin` 入口）**
 
 - 单管理员认证：Argon2id + HttpOnly Cookie JWT + CSRF 双重校验 + 登录限流 + 防爆破锁
 - 维表配置：赛季窗口 / 棋手目录 / 禁用阵营 / 选手曾用名映射（含存量账本导入、历史合并 Dry-Run 预检）
@@ -66,7 +66,7 @@ Docker：仅 mysql 8.0 一个容器（127.0.0.1:3306）
 
 仅在拿到一台全新服务器时走一遍；之后的日常更新见下一节「CI 半自动部署」。
 
-前置：Docker + docker compose 插件、uv、nginx；防火墙 / 安全组放行 80；SELinux 执行 `setsebool -P httpd_can_network_connect 1`。
+前置：Docker + docker compose 插件、uv、nginx；防火墙 / 安全组放行 8080；SELinux 执行 `setsebool -P httpd_can_network_connect 1`。
 
 ```bash
 # 1. 解包项目到 /opt/wanxiangqi（或任意目录，下同）
@@ -110,7 +110,7 @@ systemctl daemon-reload && systemctl enable --now wanxiangqi
 # 6. nginx 同源反代（静态 + /api，前端零 CORS 配置）
 cat > /etc/nginx/conf.d/wanxiangqi.conf <<'EOF'
 server {
-    listen 80 default_server;
+    listen 8080 default_server;
     server_name _;
     client_max_body_size 20m;
     root /opt/wanxiangqi/frontend/dist;
@@ -130,7 +130,7 @@ sed -i 's/ default_server;/;/' /etc/nginx/nginx.conf   # 摘掉系统自带欢�
 nginx -t && systemctl enable --now nginx
 ```
 
-浏览器访问 `http://服务器IP` 即工作台，`http://服务器IP/#admin` 进管理端。
+浏览器访问 `http://服务器IP:8080` 即工作台，`http://服务器IP:8080/admin` 进管理端。
 
 ## 🔄 日常更新：CI 半自动部署
 
@@ -195,7 +195,7 @@ cd frontend && pnpm install && pnpm dev              # 前端 :5173（/api 代�
 ├── conf/                 # app_config.yaml（账号名口令全部 ${oc.env:...} 引用 .env）
 ├── deploy.sh             # 人工上线脚本：uv sync → restart → 健康检查（时机自控）
 ├── docker/               # compose（仅 MySQL）+ 建表 SQL + 首启账号初始化脚本
-├── frontend/             # React 19 工作台（5 视图）+ AntD 管理端（/#admin 懒加载）
+├── frontend/             # React 19 工作台（5 视图）+ AntD 管理端（/admin 懒加载）
 ├── main.py               # FastAPI 应用入口
 └── pyproject.toml        # 18 项直接依赖（uv 管理）
 ```
@@ -206,7 +206,7 @@ cd frontend && pnpm install && pnpm dev              # 前端 :5173（/api 代�
 - **配置分家**：管理端登录配置在 `.env.admin`（Argon2 哈希含 `$`，不注入任何容器，规避 compose env_file 插值），仅后端进程读取
 - **最小权限双账号**：前台物理只读（引擎层拒绝写），管理端读写独立账号，审计库独立
 - **首启自动初始化**：`docker/mysql/z_admin_security.sh` 在数据卷首次创建时建账号与审计表；存量卷用幂等脚本加固
-- **端口收敛**：MySQL 只绑 127.0.0.1，后端只监听回环，公网唯一入口是 nginx :80
+- **端口收敛**：MySQL 只绑 127.0.0.1，后端只监听回环，公网唯一入口是 nginx :8080
 
 ## 📜 数据口径与来源
 

@@ -5,7 +5,7 @@
 
 ## 名称消歧
 - 仓库名 `shopkeeper-agent` = 万象棋数据工作台（历史仓库名，当前分支已移除电商问数 / Qdrant / ES / Meta）。
-- 前台工作台 = `frontend/src/views/`（5 主视图 + 2 详情页）；管理端 = `frontend/src/admin/`（`/#admin` 懒加载）。
+- 前台工作台 = `frontend/src/views/`（5 主视图 + 2 详情页）；管理端 = `frontend/src/admin/`（`/admin` 懒加载）。
 
 ## 路由表（按需加载，禁止全仓扫描）
 
@@ -14,7 +14,7 @@
 | 了解模块职责、数据表与调用链路 | [docs/map/AGENTS.md](docs/map/AGENTS.md) |
 | 修改代码前评估“改这里会影响谁” | [docs/map/effects/CONTEXT.md](docs/map/effects/CONTEXT.md) |
 | 开发 / 修复后端接口、预测引擎、采集或管理端 | [docs/workflows/backend-change.md](docs/workflows/backend-change.md) |
-| 开发 / 修复前台工作台或 `/#admin` 页面 | [docs/workflows/frontend-change.md](docs/workflows/frontend-change.md) |
+| 开发 / 修复前台工作台或 `/admin` 页面 | [docs/workflows/frontend-change.md](docs/workflows/frontend-change.md) |
 | 变更数据库表结构、环境变量或账号配置 | [docs/workflows/schema-and-config.md](docs/workflows/schema-and-config.md) |
 | 本地启动、首次部署、CI 与服务器上线 | [README.md](README.md) 与 [docs/workflows/release-check.md](docs/workflows/release-check.md) |
 

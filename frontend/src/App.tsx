@@ -3,10 +3,11 @@
  * 多功能工作台外壳：左侧导航（含 S1 / S2 / 全部三段式全局赛季切换）
  * + 主区 5 个常驻视图（数据大盘 / 胜率预测 / 选手榜 / 棋手榜 / 对局记录）
  * + 互斥右侧抽屉（选手详情 / 棋手详情，切换赛季时原地无感刷新）。
- * 使用 URL Hash 同步视图、赛季、筛选与抽屉参数，支持刷新保持与前进/后退。
+ * 使用标准 URL 路径同步视图、赛季、筛选与抽屉参数，支持刷新保持与前进/后退。
  */
 import { BarChart3, Crown, Swords, Target, Users } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
+import { isAdminPath } from "./lib/router";
 import { SeasonSwitcher } from "./components/SeasonSwitcher";
 import { Sidebar } from "./components/Sidebar";
 import { ThemeSwitcher } from "./components/ThemeSwitcher";
@@ -64,10 +65,9 @@ function saveStoredSeason(season: string): void {
   }
 }
 
-function parseHash(rawHash: string): RouteState {
-  const cleaned = rawHash.replace(/^#\/?/, "");
-  const [pathPart, queryPart = ""] = cleaned.split("?");
-  const params = new URLSearchParams(queryPart);
+function parseLocation(pathname: string, search: string): RouteState {
+  const pathPart = pathname.replace(/^\/+|\/+$/g, "");
+  const params = new URLSearchParams(search);
 
   const rawSeasonParam = params.get("season")?.trim() || null;
   const storedSeason = readStoredSeason();
@@ -178,9 +178,16 @@ function parseHash(rawHash: string): RouteState {
   };
 }
 
-function buildHash(state: Omit<RouteState, "hasExplicitSeason">): string {
+function buildPath(
+  state: Omit<RouteState, "hasExplicitSeason">,
+  defaultSeason?: string | null,
+): string {
   const params = new URLSearchParams();
-  if (state.season) {
+  if (
+    state.season &&
+    defaultSeason &&
+    state.season !== normalizeSeason(defaultSeason)
+  ) {
     params.set("season", state.season);
   }
   if (state.view === "matches") {
@@ -193,12 +200,16 @@ function buildHash(state: Omit<RouteState, "hasExplicitSeason">): string {
   } else if (state.drawer?.kind === "lord") {
     params.set("lordDetail", state.drawer.name);
   }
+  const basePath = state.view === "dashboard" ? "/" : `/${state.view}`;
   const query = params.toString();
-  return query ? `#${state.view}?${query}` : `#${state.view}`;
+  return query ? `${basePath}?${query}` : basePath;
 }
 
 export default function App() {
-  const initialRoute = parseHash(window.location.hash);
+  const initialRoute = parseLocation(
+    window.location.pathname,
+    window.location.search,
+  );
   const [view, setView] = useState<NavView>(initialRoute.view);
   const [season, setSeason] = useState<string>(initialRoute.season);
   const [seasonsMeta, setSeasonsMeta] = useState<SeasonsResponse | null>(null);
@@ -250,30 +261,35 @@ export default function App() {
   }, [season]);
 
   const applyRoute = useCallback(
-    (next: Omit<RouteState, "hasExplicitSeason">, pushHash = true) => {
+    (next: Omit<RouteState, "hasExplicitSeason">, pushHistory = true) => {
       setView(next.view);
       setSeason(next.season);
       setDrawer(next.drawer);
       setMatchesPresetPlayer(next.matchesPresetPlayer);
       setMatchesPresetLord(next.matchesPresetLord);
       setMatchesPresetFaction(next.matchesPresetFaction);
-      if (pushHash) {
-        const targetHash = buildHash(next);
-        if (window.location.hash !== targetHash) {
-          window.location.hash = targetHash;
+      if (pushHistory) {
+        const targetPath = buildPath(next, seasonsMeta?.current ?? null);
+        const currentPath = `${window.location.pathname}${window.location.search}`;
+        if (currentPath !== targetPath) {
+          window.history.pushState(null, "", targetPath);
         }
       }
     },
-    [],
+    [seasonsMeta?.current],
   );
 
   useEffect(() => {
-    const onHashChange = () => {
-      const next = parseHash(window.location.hash);
+    const onPopState = () => {
+      if (isAdminPath(window.location.pathname)) return;
+      const next = parseLocation(
+        window.location.pathname,
+        window.location.search,
+      );
       applyRoute(next, false);
     };
-    window.addEventListener("hashchange", onHashChange);
-    return () => window.removeEventListener("hashchange", onHashChange);
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
   }, [applyRoute]);
 
   const changeSeason = (nextSeasonRaw: string) => {

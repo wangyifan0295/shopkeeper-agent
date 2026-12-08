@@ -6,6 +6,7 @@ import { ArrowLeftOutlined, CrownOutlined, LockOutlined, UserOutlined } from "@a
 import { App as AntdApp, Button, Card, Form, Input, Typography } from "antd";
 import { useState } from "react";
 import { adminLogin } from "../adminApi";
+import { navigatePath } from "../../lib/router";
 
 const { Title, Text } = Typography;
 
@@ -130,7 +131,7 @@ export function LoginPage({
             size="small"
             icon={<ArrowLeftOutlined />}
             onClick={() => {
-              window.location.hash = "#dashboard";
+              navigatePath("/");
             }}
           >
             返回前台数据工作台

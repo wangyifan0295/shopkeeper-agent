@@ -1,31 +1,28 @@
 /**
  * React 应用入口
- * 按 URL Hash 前缀分流前台与后台：
- * - `#admin/*` 懒加载管理后台（Ant Design 独立异步 Chunk，与前台完全物理隔离）
- * - 其余 Hash 原样渲染前台工作台
+ * 按 URL 路径前缀分流前台与后台：
+ * - `/admin` 及 `/admin/*` 懒加载管理后台（Ant Design 独立异步 Chunk，与前台完全物理隔离）
+ * - 其余路径渲染前台工作台
  * 普通访客打开前台页面时不会下载任何 antd 相关 JS/CSS。
  */
 import { StrictMode, Suspense, lazy, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App";
+import { isAdminPath } from "./lib/router";
 import "./styles.css";
 
 const AdminApp = lazy(() => import("./admin/AdminApp"));
 
-function isAdminHash(hash: string): boolean {
-  return hash.startsWith("#admin");
-}
-
 function Root() {
-  // 初始渲染按当前 Hash 判定，之后监听 hashchange 动态切换
+  // 初始渲染按当前路径判定，之后监听 popstate 动态切换
   const [isAdmin, setIsAdmin] = useState<boolean>(() =>
-    isAdminHash(window.location.hash),
+    isAdminPath(window.location.pathname),
   );
 
   useEffect(() => {
-    const onHashChange = () => setIsAdmin(isAdminHash(window.location.hash));
-    window.addEventListener("hashchange", onHashChange);
-    return () => window.removeEventListener("hashchange", onHashChange);
+    const onPopState = () => setIsAdmin(isAdminPath(window.location.pathname));
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
   }, []);
 
   if (isAdmin) {

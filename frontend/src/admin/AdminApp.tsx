@@ -3,7 +3,7 @@
  * - 首行引入 React 19 兼容补丁与管理端局部隔离样式
  * - ConfigProvider 中文语言包 + 统一晴空蓝主题令牌
  * - 登录守卫：未登录渲染登录页，登录后进入左侧导航 + 顶栏状态 + 主内容区布局
- * - 内部 #admin/matches、#admin/dimensions、#admin/audit Hash 路由
+ * - 内部 /admin/matches、/admin/dimensions、/admin/audit 等路径路由
  */
 import "@ant-design/v5-patch-for-react-19";
 import "dayjs/locale/zh-cn";
@@ -39,6 +39,7 @@ import {
   adminLogout,
   setAuthExpiredHandler,
 } from "./adminApi";
+import { navigatePath } from "../lib/router";
 import { AuditLogsPage } from "./pages/AuditLogsPage";
 import { DimensionsAdminPage } from "./pages/DimensionsAdminPage";
 import { IngestAdminPage } from "./pages/IngestAdminPage";
@@ -91,13 +92,13 @@ const MENU_ITEMS: {
   },
 ];
 
-/** 从当前 Hash 解析管理台视图，默认对局管理 */
+/** 从当前路径解析管理台视图，默认对局管理 */
 function parseView(): AdminView {
-  const hash = window.location.hash;
-  if (hash.startsWith("#admin/ingest")) return "ingest";
-  if (hash.startsWith("#admin/players")) return "players";
-  if (hash.startsWith("#admin/dimensions")) return "dimensions";
-  if (hash.startsWith("#admin/audit")) return "audit";
+  const path = window.location.pathname;
+  if (path.startsWith("/admin/ingest")) return "ingest";
+  if (path.startsWith("/admin/players")) return "players";
+  if (path.startsWith("/admin/dimensions")) return "dimensions";
+  if (path.startsWith("/admin/audit")) return "audit";
   return "matches";
 }
 
@@ -163,15 +164,15 @@ function AdminAppContent() {
     return () => setAuthExpiredHandler(null);
   }, []);
 
-  // 视图切换与 Hash 双向同步
+  // 视图切换与浏览器路径双向同步
   useEffect(() => {
-    const onHashChange = () => setView(parseView());
-    window.addEventListener("hashchange", onHashChange);
-    return () => window.removeEventListener("hashchange", onHashChange);
+    const onPopState = () => setView(parseView());
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
   }, []);
 
   const navigate = (next: AdminView) => {
-    window.location.hash = `#admin/${next}`;
+    navigatePath(`/admin/${next}`);
     setView(next);
   };
 
@@ -182,7 +183,7 @@ function AdminAppContent() {
   };
 
   const backToWorkbench = () => {
-    window.location.hash = "#dashboard";
+    navigatePath("/");
   };
 
   if (adminUser === undefined) {

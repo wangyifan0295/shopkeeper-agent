@@ -32,7 +32,7 @@ produces: [../objects/domain/dw-schema.md, ../objects/domain/winrate-model.md]
 ## Surfaces
 | Surface | Role |
 | --- | --- |
-| 管理端 `/#admin` 采集审核台 | 触发拉取、人工指认与提交入库 |
+| 管理端 `/admin` 采集审核台 | 触发拉取、人工指认与提交入库 |
 | 外部 `foxminer.icu` | 上游只读数据源 |
 
 ## See

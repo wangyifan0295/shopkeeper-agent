@@ -15,7 +15,7 @@ entity: frontend/src/App.tsx
 面向普通用户的只读数据工作台，提供数据大盘、胜率预测、选手榜（含详情）、棋手榜（含详情）与对局记录 5 大视图。
 
 ## Why this shape
-前台完全不依赖 Ant Design，仅用轻量 Tailwind + ECharts 保持首屏体积小；通过哈希路由将 `/#admin` 管理端懒加载隔离，避免前台加载重量级后台组件库。
+前台完全不依赖 Ant Design，仅用轻量 Tailwind + ECharts 保持首屏体积小；通过标准路径路由将 `/admin` 管理端懒加载隔离，避免前台加载重量级后台组件库。
 
 ## Shape
 - `frontend/src/App.tsx`：顶层壳层、全局赛季/主题状态与视图切换
@@ -33,12 +33,12 @@ Citations: `frontend/src/App.tsx:1`, `frontend/src/lib/statsApi.ts:1`, `frontend
 
 ## If you change this
 - **Hits:** `frontend/dist` 构建产物（push 后由 CI 自动同步到服务器，nginx 直接生效）
-- **Does not hit:** 后端 Python 代码、[前端管理端 SPA](admin-spa.md)（除非改动 `main.tsx` 哈希分发）
+- **Does not hit:** 前端静态构建产物以外的后端代码、[前端管理端 SPA](admin-spa.md)（除非改动 `main.tsx` 路径分发）
 
 ## Surfaces
 | Surface | Role |
 | --- | --- |
-| 浏览器 `http://<host>/` | 普通用户直接访问 |
+| 浏览器 `http://<host>:8080/` | 普通用户直接访问 |
 | GitHub Actions `deploy.yml` | 执行 `pnpm -C frontend build` 生成静态产物 |
 
 ## See

@@ -7,7 +7,7 @@
 | 任务类型 | 契约文件 | 适用场景 |
 | --- | --- | --- |
 | 后端代码变更 | [backend-change.md](backend-change.md) | FastAPI 路由、Service、Repository、预测引擎、采集逻辑 |
-| 前端代码变更 | [frontend-change.md](frontend-change.md) | 前台工作台视图/组件、管理端 `/#admin` 页面、API 类型 |
+| 前端代码变更 | [frontend-change.md](frontend-change.md) | 前台工作台视图/组件、管理端 `/admin` 页面、API 类型 |
 | 库表与配置变更 | [schema-and-config.md](schema-and-config.md) | MySQL `dw`/`admin` 表结构、`.env`、`.env.admin`、`app_config.yaml` |
 | 发版与上线检查 | [release-check.md](release-check.md) | 分支核对、CI 同步、服务器 `deploy.sh` 上线与回滚 |
 

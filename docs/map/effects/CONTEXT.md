@@ -13,7 +13,7 @@
 | 胜率预测算法 / AI 赛前点评 | [winrate-model](../objects/domain/winrate-model.md)、[winrate-predict](../processes/winrate-predict.md) | 保证吃鸡率之和 = 100%、前三率之和 = 300%；AI 点评走 `app/core/llm.py` |
 | MySQL 连接池 / 环境变量 / 凭据 | [mysql-pools](../objects/backend/mysql-pools.md)、[schema-and-config](../../workflows/schema-and-config.md) | `.env.admin` 严禁进入 `docker-compose.yaml`；账号变量名需与 `z_admin_security.sh` 同源 |
 | 前台 5 视图 / 公共组件 | [workbench-views](../objects/frontend/workbench-views.md)、[frontend-change](../../workflows/frontend-change.md) | 严禁在前台引入 `antd`；push 后前端随 CI 即时生效 |
-| 管理端 `/#admin` 页面 | [admin-spa](../objects/frontend/admin-spa.md)、[admin-auth-and-audit](../processes/admin-auth-and-audit.md) | 所有写请求必须沿用 `adminApi.ts` 的 Cookie + CSRF 封装 |
+| 管理端 `/admin` 页面 | [admin-spa](../objects/frontend/admin-spa.md)、[admin-auth-and-audit](../processes/admin-auth-and-audit.md) | 所有写请求必须沿用 `adminApi.ts` 的 Cookie + CSRF 封装 |
 | CI 流水线 / 上线脚本 / 依赖 | [ci-and-deploy](../processes/ci-and-deploy.md)、[release-check](../../workflows/release-check.md) | 后端改动必须在服务器执行 `deploy.sh` 才生效；单进程限制不可改多 worker（内存限流器） |
 
 ## 外部消费者清单（反向索引：谁从仓库外指向这里）
