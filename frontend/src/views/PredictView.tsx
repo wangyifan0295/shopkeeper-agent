@@ -54,6 +54,77 @@ type PredictViewProps = {
 
 type DistributionMode = "tier" | "exact";
 
+const PREDICT_DRAFT_KEY = "workbench-predict-draft-v1";
+
+type PredictDraft = {
+  season: string;
+  bannedFaction: string;
+  seats: PredictSeatInput[];
+  replayMatchId: string;
+  actualPlaces: Record<string, number> | null;
+  liveNotice: string | null;
+  lastLiveEventStart: string | null;
+  result: PredictMatchResponse | null;
+  commentary: string | null;
+  distMode: DistributionMode;
+};
+
+function readPredictDraft(): PredictDraft | null {
+  try {
+    const raw = window.sessionStorage.getItem(PREDICT_DRAFT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PredictDraft> | null;
+    if (!parsed || typeof parsed !== "object") return null;
+    if (
+      !Array.isArray(parsed.seats) ||
+      parsed.seats.length !== 6 ||
+      !parsed.seats.every(
+        (s) =>
+          s &&
+          typeof s.seat === "number" &&
+          typeof s.player === "string" &&
+          typeof s.lord === "string",
+      )
+    ) {
+      return null;
+    }
+    return {
+      season: typeof parsed.season === "string" ? parsed.season : "",
+      bannedFaction: typeof parsed.bannedFaction === "string" ? parsed.bannedFaction : "",
+      seats: parsed.seats,
+      replayMatchId: typeof parsed.replayMatchId === "string" ? parsed.replayMatchId : "",
+      actualPlaces:
+        parsed.actualPlaces && typeof parsed.actualPlaces === "object"
+          ? parsed.actualPlaces
+          : null,
+      liveNotice: typeof parsed.liveNotice === "string" ? parsed.liveNotice : null,
+      lastLiveEventStart:
+        typeof parsed.lastLiveEventStart === "string" ? parsed.lastLiveEventStart : null,
+      result: parsed.result && typeof parsed.result === "object" ? parsed.result : null,
+      commentary: typeof parsed.commentary === "string" ? parsed.commentary : null,
+      distMode: parsed.distMode === "exact" ? "exact" : "tier",
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writePredictDraft(draft: PredictDraft): void {
+  try {
+    window.sessionStorage.setItem(PREDICT_DRAFT_KEY, JSON.stringify(draft));
+  } catch {
+    // 隐私模式或存储受限时静默降级，不影响正常使用
+  }
+}
+
+function clearPredictDraft(): void {
+  try {
+    window.sessionStorage.removeItem(PREDICT_DRAFT_KEY);
+  } catch {
+    // 同上
+  }
+}
+
 function createEmptySeats(): PredictSeatInput[] {
   return Array.from({ length: 6 }, (_, idx) => ({
     seat: idx + 1,
@@ -98,30 +169,49 @@ export function PredictView({
   onSelectLord,
   headerExtra,
 }: PredictViewProps) {
+  const [initialDraft] = useState<PredictDraft | null>(() => readPredictDraft());
+  const sameSeasonDraft = initialDraft?.season === season ? initialDraft : null;
+
   const [options, setOptions] = useState<PredictOptionsResponse | null>(null);
   const [loadingOptions, setLoadingOptions] = useState(true);
   const [optionsError, setOptionsError] = useState<string | null>(null);
 
-  const [bannedFaction, setBannedFaction] = useState("");
-  const [seats, setSeats] = useState<PredictSeatInput[]>(createEmptySeats);
-  const [replayMatchId, setReplayMatchId] = useState("");
-  const [actualPlaces, setActualPlaces] = useState<Record<string, number> | null>(null);
+  const [bannedFaction, setBannedFaction] = useState(() => initialDraft?.bannedFaction ?? "");
+  const [seats, setSeats] = useState<PredictSeatInput[]>(
+    () => initialDraft?.seats ?? createEmptySeats(),
+  );
+  const [replayMatchId, setReplayMatchId] = useState(() => sameSeasonDraft?.replayMatchId ?? "");
+  const [actualPlaces, setActualPlaces] = useState<Record<string, number> | null>(
+    () => sameSeasonDraft?.actualPlaces ?? null,
+  );
 
   const [fetchingLive, setFetchingLive] = useState(false);
-  const [liveNotice, setLiveNotice] = useState<string | null>(null);
+  const [liveNotice, setLiveNotice] = useState<string | null>(
+    () => initialDraft?.liveNotice ?? null,
+  );
   /** 上次成功拉取的场次起点（event_start），用于「仅拉阵容」跨场次误用提醒 */
-  const lastLiveEventStart = useRef<string | null>(null);
+  const [lastLiveEventStart, setLastLiveEventStart] = useState<string | null>(
+    () => initialDraft?.lastLiveEventStart ?? null,
+  );
 
   const [predicting, setPredicting] = useState(false);
   const [predictError, setPredictError] = useState<string | null>(null);
-  const [result, setResult] = useState<PredictMatchResponse | null>(null);
+  const [result, setResult] = useState<PredictMatchResponse | null>(
+    () => sameSeasonDraft?.result ?? null,
+  );
 
   const [explaining, setExplaining] = useState(false);
   const [explainError, setExplainError] = useState<string | null>(null);
-  const [commentary, setCommentary] = useState<string | null>(null);
+  const [commentary, setCommentary] = useState<string | null>(
+    () => sameSeasonDraft?.commentary ?? null,
+  );
 
-  const [distMode, setDistMode] = useState<DistributionMode>("tier");
+  const [distMode, setDistMode] = useState<DistributionMode>(
+    () => initialDraft?.distMode ?? "tier",
+  );
   const [showModelDetails, setShowModelDetails] = useState(false);
+
+  const prevSeasonRef = useRef(season);
 
   const loadOptions = useCallback(() => {
     setLoadingOptions(true);
@@ -139,14 +229,58 @@ export function PredictView({
   }, [season]);
 
   useEffect(() => {
-    setReplayMatchId("");
-    setActualPlaces(null);
-    setResult(null);
-    setCommentary(null);
-    setPredictError(null);
-    setExplainError(null);
+    // 仅在真正切换赛季时清空旧赛季的预测结果与复盘态；首次挂载保留从 sessionStorage 恢复的快照
+    if (prevSeasonRef.current !== season) {
+      prevSeasonRef.current = season;
+      setReplayMatchId("");
+      setActualPlaces(null);
+      setResult(null);
+      setCommentary(null);
+      setPredictError(null);
+      setExplainError(null);
+    }
     loadOptions();
-  }, [loadOptions]);
+  }, [season, loadOptions]);
+
+  useEffect(() => {
+    const isEmpty =
+      !bannedFaction &&
+      seats.every((s) => !s.player && !s.lord) &&
+      !replayMatchId &&
+      !actualPlaces &&
+      !liveNotice &&
+      !lastLiveEventStart &&
+      !result &&
+      !commentary &&
+      distMode === "tier";
+    if (isEmpty) {
+      clearPredictDraft();
+      return;
+    }
+    writePredictDraft({
+      season,
+      bannedFaction,
+      seats,
+      replayMatchId,
+      actualPlaces,
+      liveNotice,
+      lastLiveEventStart,
+      result,
+      commentary,
+      distMode,
+    });
+  }, [
+    season,
+    bannedFaction,
+    seats,
+    replayMatchId,
+    actualPlaces,
+    liveNotice,
+    lastLiveEventStart,
+    result,
+    commentary,
+    distMode,
+  ]);
 
   const enabledFactions = useMemo(
     () => (options?.factions ?? []).filter((f) => f.is_enabled),
@@ -330,7 +464,7 @@ export function PredictView({
       if (snap.disabled_faction) {
         setBannedFaction(snap.disabled_faction);
       }
-      lastLiveEventStart.current = snap.event_start;
+      setLastLiveEventStart(snap.event_start);
       const startLabel = snap.event_start ? snap.event_start.slice(11, 16) : "";
       const mappedCount = snap.players.filter((p) => p.mapped).length;
       const mappedNote = mappedCount > 0 ? `，已精准转换 ${mappedCount} 位曾用名` : "";
@@ -363,9 +497,9 @@ export function PredictView({
       if (!snap) return;
       const startLabel = snap.event_start ? snap.event_start.slice(11, 16) : "";
       const eventChanged = Boolean(
-        lastLiveEventStart.current && snap.event_start && snap.event_start !== lastLiveEventStart.current,
+        lastLiveEventStart && snap.event_start && snap.event_start !== lastLiveEventStart,
       );
-      lastLiveEventStart.current = snap.event_start;
+      setLastLiveEventStart(snap.event_start);
       const sessionChangedNote = eventChanged
         ? `；注意：直播已切换为 ${startLabel} 场次，如需更新选手名单请点击「拉取实时名单」`
         : "";
@@ -399,10 +533,13 @@ export function PredictView({
     setSeats(createEmptySeats());
     setReplayMatchId("");
     setActualPlaces(null);
+    setLiveNotice(null);
+    setLastLiveEventStart(null);
     setResult(null);
     setPredictError(null);
     setCommentary(null);
     setExplainError(null);
+    clearPredictDraft();
   };
 
   const handleExplain = async () => {
