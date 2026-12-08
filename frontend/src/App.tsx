@@ -349,17 +349,6 @@ export default function App() {
     });
   };
 
-  const openMatchesForPlayer = (player: string) => {
-    applyRoute({
-      view: "matches",
-      season,
-      drawer: null,
-      matchesPresetPlayer: player,
-      matchesPresetLord: null,
-      matchesPresetFaction: null,
-    });
-  };
-
   const openMatchesForLord = (lord: string) => {
     applyRoute({
       view: "matches",
@@ -498,7 +487,6 @@ export default function App() {
           season={season}
           onClose={closeDrawer}
           onSelectLord={openLordDetail}
-          onBrowseMatches={openMatchesForPlayer}
         />
       )}
 

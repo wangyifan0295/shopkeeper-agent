@@ -8,6 +8,8 @@ import type {
   LordStatRow,
   MatchesPage,
   PlayerDetail,
+  PlayerMatchesPage,
+  PlayerMatchPlaceFilter,
   PlayersPage,
   PlayerSortBy,
   SeasonsResponse,
@@ -64,6 +66,28 @@ export function fetchPlayersPage(params: PlayersPageParams): Promise<PlayersPage
 /** 拉取单个选手在指定赛季的总指标和分棋手胜率明细 */
 export function fetchPlayerDetail(player: string, season?: string): Promise<PlayerDetail> {
   return requestJson(withSeason(`${BASE_URL}/players/${encodeURIComponent(player)}`, season));
+}
+
+export type PlayerMatchesParams = {
+  player: string;
+  season?: string;
+  placeFilter?: PlayerMatchPlaceFilter;
+  page?: number;
+  pageSize?: number;
+};
+
+/** 分页拉取单个选手的历史对局及同局 6 人阵容 */
+export function fetchPlayerMatches(params: PlayerMatchesParams): Promise<PlayerMatchesPage> {
+  const query = new URLSearchParams();
+  if (params.season) query.set("season", params.season);
+  if (params.placeFilter && params.placeFilter !== "all") {
+    query.set("place_filter", params.placeFilter);
+  }
+  query.set("page", String(params.page ?? 1));
+  query.set("page_size", String(params.pageSize ?? 15));
+  return requestJson(
+    `${BASE_URL}/players/${encodeURIComponent(params.player)}/matches?${query.toString()}`,
+  );
 }
 
 /** 拉取棋手榜全量列表（按吃鸡率降序） */

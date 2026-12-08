@@ -17,6 +17,8 @@ import {
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { EChartBox } from "../components/EChartBox";
 import { ErrorBanner } from "../components/ErrorBanner";
+import { LordAvatar } from "../components/LordAvatar";
+import { PlayerMatchesModal } from "../components/PlayerMatchesModal";
 import { WIN_RATE_BASELINE, WinRate } from "../components/WinRate";
 import { fetchPlayerDetail } from "../lib/statsApi";
 import type { ChartPalette, EChartsCoreOption } from "../lib/echarts";
@@ -39,7 +41,6 @@ type PlayerDetailDrawerProps = {
   season: string;
   onClose: () => void;
   onSelectLord: (lord: string) => void;
-  onBrowseMatches: (player: string) => void;
 };
 
 export function PlayerDetailDrawer({
@@ -47,7 +48,6 @@ export function PlayerDetailDrawer({
   season,
   onClose,
   onSelectLord,
-  onBrowseMatches,
 }: PlayerDetailDrawerProps) {
   const [detail, setDetail] = useState<PlayerDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -55,6 +55,11 @@ export function PlayerDetailDrawer({
   const [refreshKey, setRefreshKey] = useState(0);
   const [sortBy, setSortBy] = useState<LordSortBy>("matches");
   const [order, setOrder] = useState<SortOrder>("desc");
+  const [matchesOpen, setMatchesOpen] = useState(false);
+
+  useEffect(() => {
+    setMatchesOpen(false);
+  }, [player, season]);
 
   useEffect(() => {
     let cancelled = false;
@@ -286,9 +291,9 @@ export function PlayerDetailDrawer({
           <div className="flex shrink-0 items-center gap-2">
             <button
               type="button"
-              onClick={() => onBrowseMatches(player)}
+              onClick={() => setMatchesOpen(true)}
               className="btn btn-quiet h-8 min-h-0 px-3 text-xs"
-              title={`筛选 ${player} 参加的对局`}
+              title={`查看 ${player} 的历史对局与同局阵容`}
             >
               <Swords className="h-3.5 w-3.5" aria-hidden="true" />
               查看对局
@@ -588,10 +593,11 @@ export function PlayerDetailDrawer({
                               <button
                                 type="button"
                                 onClick={() => onSelectLord(row.lord)}
-                                className="underline-offset-4 transition hover:text-accent hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-focus"
+                                className="inline-flex items-center gap-2 underline-offset-4 transition hover:text-accent hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-focus"
                                 title={`查看棋手 ${row.lord} 的详情`}
                               >
-                                {row.lord}
+                                <LordAvatar lord={row.lord} size="xs" />
+                                <span>{row.lord}</span>
                               </button>
                             </td>
                             <td className="cell-num text-ink">
@@ -633,6 +639,14 @@ export function PlayerDetailDrawer({
           )}
         </div>
       </section>
+
+      {matchesOpen && (
+        <PlayerMatchesModal
+          player={player}
+          season={season}
+          onClose={() => setMatchesOpen(false)}
+        />
+      )}
     </div>
   );
 }

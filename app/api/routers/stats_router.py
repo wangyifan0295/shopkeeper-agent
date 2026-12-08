@@ -70,6 +70,29 @@ async def get_player_handler(
     return detail
 
 
+@stats_router.get("/api/stats/players/{player_name}/matches")
+async def list_player_matches_handler(
+    player_name: str,
+    stats_repository: Annotated[DWStatsRepository, Depends(get_dw_stats_repository)],
+    season: SeasonQuery = "",
+    place_filter: Annotated[
+        Literal["all", "win", "top3"],
+        Query(description="名次筛选：all=全部 / win=仅吃鸡 / top3=前三"),
+    ] = "all",
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=50)] = 15,
+):
+    """分页返回指定选手的历史对局及同场 6 人阵容，供选手详情原地弹窗查看"""
+
+    return await stats_repository.list_player_matches(
+        player_name,
+        season=season,
+        place_filter=place_filter,
+        page=page,
+        page_size=page_size,
+    )
+
+
 @stats_router.get("/api/stats/overview")
 async def get_overview_handler(
     stats_repository: Annotated[DWStatsRepository, Depends(get_dw_stats_repository)],

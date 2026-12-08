@@ -85,6 +85,32 @@ export type PlayerDetail = PlayerStatRow & {
   lord_stats: PlayerLordStatRow[];
 };
 
+/** 选手历史对局名次筛选 */
+export type PlayerMatchPlaceFilter = "all" | "win" | "top3";
+
+/** 选手历史对局单条（含同局 6 人完整阵容） */
+export type PlayerMatchRow = {
+  match_id: string;
+  season: string;
+  match_date: string;
+  slot_hour: number;
+  banned_faction: string;
+  place: number;
+  lord: string;
+  players: MatchPlayerRow[];
+};
+
+/** 选手历史对局分页响应 */
+export type PlayerMatchesPage = {
+  player: string;
+  season: string;
+  total: number;
+  page: number;
+  page_size: number;
+  has_more: boolean;
+  rows: PlayerMatchRow[];
+};
+
 /** 选手榜允许的排序字段，与后端 Literal 枚举一致 */
 export type PlayerSortBy = "matches" | "win_rate" | "recent_win_rate" | "top3_rate" | "avg_place";
 
