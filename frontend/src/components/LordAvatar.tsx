@@ -3,7 +3,7 @@
  * - 21 位现役官方棋手直接加载本地 /lords/<slug>.webp（256×256 高清裁剪，零外链依赖）
  * - 其余库内或未来新增棋手、以及图片异常时自动降级为带首字的稳定配色徽章，不裂图
  */
-import { useEffect, useState } from "react";
+import { memo, useState } from "react";
 import { cn } from "../lib/format";
 
 const LORD_AVATAR_SLUG: Record<string, string> = {
@@ -66,12 +66,14 @@ type LordAvatarProps = {
   className?: string;
 };
 
-export function LordAvatar({ lord, size = "sm", className }: LordAvatarProps) {
-  const [failed, setFailed] = useState(false);
-  useEffect(() => {
-    setFailed(false);
-  }, [lord]);
-  const src = failed ? null : getLordAvatarSrc(lord);
+export const LordAvatar = memo(function LordAvatar({
+  lord,
+  size = "sm",
+  className,
+}: LordAvatarProps) {
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const rawSrc = getLordAvatarSrc(lord);
+  const src = rawSrc && failedSrc !== rawSrc ? rawSrc : null;
   const initial = lord.trim().slice(0, 1) || "?";
 
   if (!src) {
@@ -96,7 +98,8 @@ export function LordAvatar({ lord, size = "sm", className }: LordAvatarProps) {
       alt={lord}
       loading="lazy"
       decoding="async"
-      onError={() => setFailed(true)}
+      draggable={false}
+      onError={() => setFailedSrc(rawSrc)}
       className={cn(
         "shrink-0 rounded-full border border-rule/80 bg-paper-3 object-cover object-center select-none",
         SIZE_CLASS[size],
@@ -104,4 +107,4 @@ export function LordAvatar({ lord, size = "sm", className }: LordAvatarProps) {
       )}
     />
   );
-}
+});

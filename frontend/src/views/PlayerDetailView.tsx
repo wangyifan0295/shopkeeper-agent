@@ -267,7 +267,7 @@ export function PlayerDetailDrawer({
 
   return (
     <div
-      className="drawer-backdrop fixed inset-0 z-[400] flex justify-end bg-black/45 backdrop-blur-[2px]"
+      className="drawer-backdrop fixed inset-0 z-[400] flex justify-end bg-black/55"
       onClick={onClose}
     >
       <section

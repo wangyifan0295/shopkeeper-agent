@@ -5,7 +5,7 @@
  * - 通过 ResizeObserver 自动响应窗口、侧栏与抽屉尺寸变化
  * - 支持离屏 2x Canvas 转换 SVG Data URL 以无损导出高清 PNG
  */
-import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
+import { forwardRef, memo, useEffect, useImperativeHandle, useRef, useState } from "react";
 import {
   echarts,
   readChartPalette,
@@ -37,10 +37,11 @@ function triggerDownload(href: string, filename: string) {
   document.body.removeChild(link);
 }
 
-export const EChartBox = forwardRef<EChartBoxHandle, EChartBoxProps>(function EChartBox(
-  { buildOption, onItemClick, className, height = 280, ariaLabel },
-  ref,
-) {
+export const EChartBox = memo(
+  forwardRef<EChartBoxHandle, EChartBoxProps>(function EChartBox(
+    { buildOption, onItemClick, className, height = 280, ariaLabel },
+    ref,
+  ) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<echarts.ECharts | null>(null);
   const clickHandlerRef = useRef(onItemClick);
@@ -155,4 +156,5 @@ export const EChartBox = forwardRef<EChartBoxHandle, EChartBoxProps>(function EC
       className={cn("w-full", className)}
     />
   );
-});
+  }),
+);

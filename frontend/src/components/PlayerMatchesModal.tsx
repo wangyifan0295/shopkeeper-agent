@@ -82,7 +82,7 @@ export function PlayerMatchesModal({
           });
         } else {
           setRows(res.rows);
-          setExpandedId(res.rows[0]?.match_id ?? null);
+          setExpandedId(null);
         }
       } catch (err) {
         if (seq !== seqRef.current) return;
@@ -115,7 +115,7 @@ export function PlayerMatchesModal({
 
   return (
     <div
-      className="fixed inset-0 z-[450] flex items-center justify-center bg-black/55 p-3 backdrop-blur-[2px] sm:p-5"
+      className="fixed inset-0 z-[450] flex items-center justify-center bg-black/60 p-3 sm:p-5"
       onClick={onClose}
     >
       <section
@@ -203,7 +203,7 @@ export function PlayerMatchesModal({
                   <div
                     key={row.match_id}
                     className={cn(
-                      "overflow-hidden rounded-well border transition",
+                      "overflow-hidden rounded-well border transition-colors",
                       isOpen
                         ? "border-accent bg-paper-2"
                         : "border-rule bg-paper-2 hover:border-muted",
