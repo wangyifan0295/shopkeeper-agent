@@ -52,16 +52,55 @@ export function PlayerMatchesModal({
   const [hasMore, setHasMore] = useState(false);
   const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
+  const [switching, setSwitching] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const seqRef = useRef(0);
+  const listScrollRef = useRef<HTMLDivElement | null>(null);
+  const cacheRef = useRef<
+    Partial<
+      Record<
+        PlayerMatchPlaceFilter,
+        { rows: PlayerMatchRow[]; total: number; hasMore: boolean; page: number }
+      >
+    >
+  >({});
+
+  useEffect(() => {
+    cacheRef.current = {};
+  }, [player, season]);
 
   const loadPage = useCallback(
-    async (nextPage: number, append: boolean, targetFilter: PlayerMatchPlaceFilter) => {
+    async (
+      nextPage: number,
+      append: boolean,
+      targetFilter: PlayerMatchPlaceFilter,
+    ) => {
       const seq = ++seqRef.current;
-      if (append) setLoadingMore(true);
-      else setLoading(true);
+      if (append) {
+        setLoadingMore(true);
+      } else {
+        const cached = cacheRef.current[targetFilter];
+        if (cached) {
+          setRows(cached.rows);
+          setTotal(cached.total);
+          setHasMore(cached.hasMore);
+          setPage(cached.page);
+          setExpandedId(null);
+          setLoading(false);
+          setSwitching(false);
+          setError(null);
+          if (listScrollRef.current) listScrollRef.current.scrollTop = 0;
+          return;
+        }
+        // 首次打开无数据时展示骨架屏；切换 Tab 时原地保留旧内容轻淡化，防闪烁跳动
+        if (Object.keys(cacheRef.current).length === 0) {
+          setLoading(true);
+        } else {
+          setSwitching(true);
+        }
+      }
       setError(null);
       try {
         const res = await fetchPlayerMatches({
@@ -78,11 +117,28 @@ export function PlayerMatchesModal({
         if (append) {
           setRows((prev) => {
             const seen = new Set(prev.map((item) => item.match_id));
-            return [...prev, ...res.rows.filter((item) => !seen.has(item.match_id))];
+            const merged = [
+              ...prev,
+              ...res.rows.filter((item) => !seen.has(item.match_id)),
+            ];
+            cacheRef.current[targetFilter] = {
+              rows: merged,
+              total: res.total,
+              hasMore: res.has_more,
+              page: nextPage,
+            };
+            return merged;
           });
         } else {
+          cacheRef.current[targetFilter] = {
+            rows: res.rows,
+            total: res.total,
+            hasMore: res.has_more,
+            page: nextPage,
+          };
           setRows(res.rows);
           setExpandedId(null);
+          if (listScrollRef.current) listScrollRef.current.scrollTop = 0;
         }
       } catch (err) {
         if (seq !== seqRef.current) return;
@@ -90,6 +146,7 @@ export function PlayerMatchesModal({
       } finally {
         if (seq === seqRef.current) {
           setLoading(false);
+          setSwitching(false);
           setLoadingMore(false);
         }
       }
@@ -123,7 +180,7 @@ export function PlayerMatchesModal({
         aria-modal="true"
         aria-label={`${player} 的历史对局`}
         onClick={(event) => event.stopPropagation()}
-        className="flex max-h-[86dvh] w-full max-w-2xl flex-col overflow-hidden rounded-card border border-rule bg-paper text-ink shadow-card"
+        className="flex h-[min(78dvh,640px)] w-full max-w-2xl flex-col overflow-hidden rounded-card border border-rule bg-paper text-ink shadow-card"
       >
         <header className="flex flex-wrap items-center justify-between gap-3 border-b border-rule bg-sidebar px-4 py-3.5 sm:px-5">
           <div className="min-w-0">
@@ -169,7 +226,13 @@ export function PlayerMatchesModal({
           </div>
         </header>
 
-        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4">
+        <div
+          ref={listScrollRef}
+          className={cn(
+            "min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 transition-opacity",
+            switching && "opacity-60 pointer-events-none",
+          )}
+        >
           {error ? (
             <ErrorBanner
               message={error}
@@ -315,32 +378,34 @@ export function PlayerMatchesModal({
           )}
         </div>
 
-        {total > 0 && (
-          <footer className="flex items-center justify-between border-t border-rule bg-paper-2 px-4 py-2.5 text-xs text-muted sm:px-5">
-            <span className="num">
-              已显示 {rows.length} / {total} 场
-            </span>
-            {hasMore ? (
-              <button
-                type="button"
-                disabled={loadingMore}
-                onClick={() => void loadPage(page + 1, true, filter)}
-                className="btn btn-quiet h-8 min-h-0 px-3 text-xs"
-              >
-                {loadingMore ? (
-                  <>
-                    <LoaderCircle className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                    加载中…
-                  </>
-                ) : (
-                  "加载更多"
-                )}
-              </button>
-            ) : (
-              <span>已显示全部场次</span>
-            )}
-          </footer>
-        )}
+        <footer className="flex h-12 shrink-0 items-center justify-between border-t border-rule bg-paper-2 px-4 text-xs text-muted sm:px-5">
+          <span className="num">
+            {loading
+              ? "正在加载对局…"
+              : switching
+                ? "正在切换筛选…"
+                : `已显示 ${rows.length} / ${total} 场`}
+          </span>
+          {total > 0 && hasMore ? (
+            <button
+              type="button"
+              disabled={loadingMore || switching}
+              onClick={() => void loadPage(page + 1, true, filter)}
+              className="btn btn-quiet h-8 min-h-0 px-3 text-xs"
+            >
+              {loadingMore ? (
+                <>
+                  <LoaderCircle className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  加载中…
+                </>
+              ) : (
+                "加载更多"
+              )}
+            </button>
+          ) : (
+            <span>{loading ? "" : total > 0 ? "已显示全部场次" : "暂无记录"}</span>
+          )}
+        </footer>
       </section>
     </div>
   );
