@@ -38,15 +38,17 @@ function placeTone(place: number): string {
 type PlayerMatchesModalProps = {
   player: string;
   season: string;
+  initialFilter?: PlayerMatchPlaceFilter;
   onClose: () => void;
 };
 
 export function PlayerMatchesModal({
   player,
   season,
+  initialFilter = "all",
   onClose,
 }: PlayerMatchesModalProps) {
-  const [filter, setFilter] = useState<PlayerMatchPlaceFilter>("all");
+  const [filter, setFilter] = useState<PlayerMatchPlaceFilter>(initialFilter);
   const [rows, setRows] = useState<PlayerMatchRow[]>([]);
   const [total, setTotal] = useState(0);
   const [hasMore, setHasMore] = useState(false);

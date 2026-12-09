@@ -1,7 +1,7 @@
 /**
  * 选手详情右侧抽屉组件
  * 以浮层抽屉覆盖在当前列表右侧，不卸载背后选手榜/对局记录的页码、筛选与展开态：
- * - 档案概览卡：吃鸡率/前三率/平均名次基线对照 + 三段式名次构成条 + 最近 8 场状态与名次轨迹
+ * - 档案概览卡：大字绝对战绩行（总场次/吃鸡数/进前三，点击直达对应筛选的对局弹窗）+ 吃鸡率/前三率/平均名次基线对照 + 最近 8 场状态与名次轨迹
  * - 分棋手胜率表：支持场次/吃鸡率/前三率排序与选用占比微条
  * - 支持点击遮罩、关闭按钮或按 Esc 关闭
  */
@@ -9,9 +9,9 @@ import {
   ArrowDown,
   ArrowLeftRight,
   ArrowUp,
+  ArrowUpRight,
   Crown,
   Sparkles,
-  Swords,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -23,7 +23,7 @@ import { WIN_RATE_BASELINE, WinRate } from "../components/WinRate";
 import { fetchPlayerDetail } from "../lib/statsApi";
 import type { ChartPalette, EChartsCoreOption } from "../lib/echarts";
 import { cn, formatSeasonLabel } from "../lib/format";
-import type { PlayerDetail, SortOrder } from "../types/stats";
+import type { PlayerDetail, PlayerMatchPlaceFilter, SortOrder } from "../types/stats";
 
 const TOP3_BASELINE = 50;
 const AVG_PLACE_BASELINE = 3.5;
@@ -55,10 +55,10 @@ export function PlayerDetailDrawer({
   const [refreshKey, setRefreshKey] = useState(0);
   const [sortBy, setSortBy] = useState<LordSortBy>("matches");
   const [order, setOrder] = useState<SortOrder>("desc");
-  const [matchesOpen, setMatchesOpen] = useState(false);
+  const [matchesFilter, setMatchesFilter] = useState<PlayerMatchPlaceFilter | null>(null);
 
   useEffect(() => {
-    setMatchesOpen(false);
+    setMatchesFilter(null);
   }, [player, season]);
 
   useEffect(() => {
@@ -127,10 +127,9 @@ export function PlayerDetailDrawer({
     return best;
   }, [detail, topLord]);
 
-  // 名次构成三段占比：吃鸡 / 2-3 名吃分 / 4-6 名
-  const winPct = detail ? Math.max(0, Math.min(100, detail.win_rate)) : 0;
-  const top23Pct = detail ? Math.max(0, Math.min(100 - winPct, detail.top3_rate - winPct)) : 0;
-  const bottomPct = Math.max(0, 100 - winPct - top23Pct);
+  // 绝对场次统计：总场次 / 吃鸡数 / 进前三场次（含 2–3 名拆分）
+  const top3Count = detail ? Math.round((detail.matches * detail.top3_rate) / 100) : 0;
+  const top23Count = detail ? Math.max(0, top3Count - detail.wins) : 0;
 
   const winDelta = detail ? detail.win_rate - WIN_RATE_BASELINE : 0;
   const top3Delta = detail ? detail.top3_rate - TOP3_BASELINE : 0;
@@ -288,26 +287,15 @@ export function PlayerDetailDrawer({
               </p>
             )}
           </div>
-          <div className="flex shrink-0 items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setMatchesOpen(true)}
-              className="btn btn-quiet h-8 min-h-0 px-3 text-xs"
-              title={`查看 ${player} 的历史对局与同局阵容`}
-            >
-              <Swords className="h-3.5 w-3.5" aria-hidden="true" />
-              查看对局
-            </button>
-            <button
-              type="button"
-              onClick={onClose}
-              className="icon-btn"
-              title="关闭（Esc）"
-              aria-label="关闭选手详情"
-            >
-              <X className="h-4 w-4" aria-hidden="true" />
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="icon-btn shrink-0"
+            title="关闭（Esc）"
+            aria-label="关闭选手详情"
+          >
+            <X className="h-4 w-4" aria-hidden="true" />
+          </button>
         </header>
 
         {/* 抽屉独立滚动正文 */}
@@ -324,12 +312,20 @@ export function PlayerDetailDrawer({
                   {Array.from({ length: 3 }).map((_, index) => (
                     <div key={index} className="space-y-2.5">
                       <span className="skeleton block h-3 w-12" />
-                      <span className="skeleton block h-8 w-20" />
+                      <span className="skeleton block h-8 w-16" />
+                      <span className="skeleton block h-3 w-20" />
+                    </div>
+                  ))}
+                </div>
+                <div className="grid grid-cols-3 gap-4 border-t border-rule pt-4">
+                  {Array.from({ length: 3 }).map((_, index) => (
+                    <div key={index} className="space-y-2">
+                      <span className="skeleton block h-3 w-12" />
+                      <span className="skeleton block h-7 w-20" />
                       <span className="skeleton block h-3 w-16" />
                     </div>
                   ))}
                 </div>
-                <span className="skeleton block h-2.5 w-full rounded-pill" />
               </div>
               <div className="space-y-3">
                 {Array.from({ length: 6 }).map((_, index) => (
@@ -388,14 +384,109 @@ export function PlayerDetailDrawer({
                 </div>
               )}
 
-              {/* 档案概览井：三核心指标基线对照 + 名次构成条 */}
-              <section className="well space-y-5 p-5">
-                <dl className="grid grid-cols-3 gap-4">
+              {/* 档案概览井：上行大字绝对战绩（可点击直达对局筛选）+ 下行效率与均线对比 */}
+              <section className="well space-y-4 p-5">
+                <div className="grid grid-cols-3 gap-3 sm:gap-4">
+                  <button
+                    type="button"
+                    onClick={() => setMatchesFilter("all")}
+                    className="group -mx-2 -my-1.5 rounded-md px-2 py-1.5 text-left transition hover:bg-paper-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
+                    title={`查看 ${player} 的全部 ${detail.matches} 场历史对局`}
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="label">总场次</span>
+                      <span className="inline-flex items-center gap-0.5 text-xs text-muted opacity-70 transition group-hover:text-accent group-hover:opacity-100">
+                        全部
+                        <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
+                      </span>
+                    </div>
+                    <div className="mt-1.5 flex items-baseline gap-1">
+                      <span className="figure text-3xl text-ink">{detail.matches}</span>
+                      <span className="text-xs font-medium text-muted">场</span>
+                    </div>
+                    <p className="num mt-1 truncate text-xs text-muted">
+                      使用 {detail.lord_stats.length} 位棋手
+                    </p>
+                  </button>
+
+                  <div className="border-l border-rule pl-3 sm:pl-4">
+                    <button
+                      type="button"
+                      onClick={() => setMatchesFilter("win")}
+                      className="group -mx-2 -my-1.5 block w-[calc(100%+1rem)] rounded-md px-2 py-1.5 text-left transition hover:bg-paper-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
+                      title={`查看 ${player} 的 ${detail.wins} 场吃鸡对局`}
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="label">吃鸡数</span>
+                        <span className="inline-flex items-center gap-0.5 text-xs text-muted opacity-70 transition group-hover:text-accent group-hover:opacity-100">
+                          仅吃鸡
+                          <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
+                        </span>
+                      </div>
+                      <div className="mt-1.5 flex items-baseline gap-1">
+                        <span
+                          className={cn(
+                            "figure text-3xl",
+                            detail.wins > 0 ? "text-accent" : "text-ink",
+                          )}
+                        >
+                          {detail.wins}
+                        </span>
+                        <span
+                          className={cn(
+                            "text-xs font-medium",
+                            detail.wins > 0 ? "text-accent" : "text-muted",
+                          )}
+                        >
+                          鸡
+                        </span>
+                      </div>
+                      <p className="num mt-1 truncate text-xs text-muted">
+                        {detail.recent_8 && detail.recent_8.matches > 0
+                          ? `近 ${detail.recent_8.matches} 场拿 ${detail.recent_8.wins} 鸡`
+                          : "第 1 名场次"}
+                      </p>
+                    </button>
+                  </div>
+
+                  <div className="border-l border-rule pl-3 sm:pl-4">
+                    <button
+                      type="button"
+                      onClick={() => setMatchesFilter("top3")}
+                      className="group -mx-2 -my-1.5 block w-[calc(100%+1rem)] rounded-md px-2 py-1.5 text-left transition hover:bg-paper-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
+                      title={`查看 ${player} 的 ${top3Count} 场前三对局`}
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="label">进前三</span>
+                        <span className="inline-flex items-center gap-0.5 text-xs text-muted opacity-70 transition group-hover:text-accent group-hover:opacity-100">
+                          前三
+                          <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
+                        </span>
+                      </div>
+                      <div className="mt-1.5 flex items-baseline gap-1">
+                        <span
+                          className={cn(
+                            "figure text-3xl",
+                            top3Count > 0 ? "text-success" : "text-ink",
+                          )}
+                        >
+                          {top3Count}
+                        </span>
+                        <span className="text-xs font-medium text-muted">场</span>
+                      </div>
+                      <p className="num mt-1 truncate text-xs text-muted">
+                        含 {detail.wins} 鸡 · {top23Count} 次 2–3 名
+                      </p>
+                    </button>
+                  </div>
+                </div>
+
+                <dl className="grid grid-cols-3 gap-3 border-t border-rule pt-4 sm:gap-4">
                   <div>
                     <dt className="label">吃鸡率</dt>
                     <dd
                       className={cn(
-                        "figure mt-1.5 text-2xl sm:text-3xl",
+                        "figure mt-1.5 text-xl sm:text-2xl",
                         detail.win_rate >= 25 ? "text-accent" : "text-ink",
                       )}
                     >
@@ -413,9 +504,9 @@ export function PlayerDetailDrawer({
                     </p>
                   </div>
 
-                  <div className="border-l border-rule pl-4">
+                  <div className="border-l border-rule pl-3 sm:pl-4">
                     <dt className="label">前三率</dt>
-                    <dd className="figure mt-1.5 text-2xl text-ink sm:text-3xl">
+                    <dd className="figure mt-1.5 text-xl text-ink sm:text-2xl">
                       {detail.top3_rate.toFixed(2)}%
                     </dd>
                     <p
@@ -430,9 +521,9 @@ export function PlayerDetailDrawer({
                     </p>
                   </div>
 
-                  <div className="border-l border-rule pl-4">
+                  <div className="border-l border-rule pl-3 sm:pl-4">
                     <dt className="label">平均名次</dt>
-                    <dd className="figure mt-1.5 text-2xl text-ink sm:text-3xl">
+                    <dd className="figure mt-1.5 text-xl text-ink sm:text-2xl">
                       {detail.avg_place.toFixed(2)}
                     </dd>
                     <p
@@ -447,56 +538,6 @@ export function PlayerDetailDrawer({
                     </p>
                   </div>
                 </dl>
-
-                {/* 名次构成三段条：吃鸡 / 2–3 名吃分 / 4–6 名 */}
-                <div className="space-y-2 border-t border-rule pt-4">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-medium text-ink-2">名次构成</span>
-                    <span className="num text-muted">
-                      {detail.matches} 场 · {detail.wins} 次吃鸡
-                    </span>
-                  </div>
-                  <div
-                    className="flex h-2 w-full overflow-hidden rounded-pill bg-paper-3"
-                    aria-label={`吃鸡 ${winPct.toFixed(1)}%，2至3名 ${top23Pct.toFixed(1)}%，4至6名 ${bottomPct.toFixed(1)}%`}
-                  >
-                    {winPct > 0 && (
-                      <div
-                        className="h-full bg-accent transition-all"
-                        style={{ width: `${winPct}%` }}
-                        title={`第 1 名吃鸡：${winPct.toFixed(1)}%`}
-                      />
-                    )}
-                    {top23Pct > 0 && (
-                      <div
-                        className="h-full bg-success transition-all"
-                        style={{ width: `${top23Pct}%` }}
-                        title={`2–3 名吃分：${top23Pct.toFixed(1)}%`}
-                      />
-                    )}
-                    {bottomPct > 0 && (
-                      <div
-                        className="h-full bg-paper-3 transition-all"
-                        style={{ width: `${bottomPct}%` }}
-                        title={`4–6 名：${bottomPct.toFixed(1)}%`}
-                      />
-                    )}
-                  </div>
-                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted">
-                    <span className="inline-flex items-center gap-1.5">
-                      <span className="h-2 w-2 rounded-pill bg-accent" aria-hidden="true" />
-                      吃鸡 <span className="num text-ink-2">{winPct.toFixed(1)}%</span>
-                    </span>
-                    <span className="inline-flex items-center gap-1.5">
-                      <span className="h-2 w-2 rounded-pill bg-success" aria-hidden="true" />
-                      2–3 名 <span className="num text-ink-2">{top23Pct.toFixed(1)}%</span>
-                    </span>
-                    <span className="inline-flex items-center gap-1.5">
-                      <span className="h-2 w-2 rounded-pill border border-rule bg-paper-3" aria-hidden="true" />
-                      4–6 名 <span className="num text-ink-2">{bottomPct.toFixed(1)}%</span>
-                    </span>
-                  </div>
-                </div>
               </section>
 
               {/* 最近 8 场状态：近 8 场吃鸡率 + 倒置 Y 轴名次走势折线图 */}
@@ -640,11 +681,12 @@ export function PlayerDetailDrawer({
         </div>
       </section>
 
-      {matchesOpen && (
+      {matchesFilter && (
         <PlayerMatchesModal
           player={player}
           season={season}
-          onClose={() => setMatchesOpen(false)}
+          initialFilter={matchesFilter}
+          onClose={() => setMatchesFilter(null)}
         />
       )}
     </div>
