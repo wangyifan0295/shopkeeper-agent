@@ -41,7 +41,7 @@ export function Sidebar({
     <aside className="hidden min-h-0 flex-col border-r border-rule bg-sidebar lg:flex">
       <div className="px-5 pb-5 pt-6">
         <h1 className="font-display text-lg font-semibold text-ink">万象棋数据工作台</h1>
-        <p className="mt-1 font-mono text-xs text-muted">shopkeeper-agent</p>
+        <p className="mt-1 font-mono text-xs text-muted">HOK Chess · Analytics</p>
       </div>
 
       <div className="min-h-0 flex-1 space-y-6 overflow-y-auto px-3 py-2">
