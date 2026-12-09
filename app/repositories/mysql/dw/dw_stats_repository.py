@@ -465,6 +465,94 @@ class DWStatsRepository:
             "rows": rows,
         }
 
+    async def list_lord_matches(
+        self,
+        lord_name: str,
+        *,
+        season: str = "",
+        place_filter: str = "all",
+        page: int = 1,
+        page_size: int = 15,
+    ) -> dict:
+        """分页查询单个棋手在指定赛季的历史出场对局，并批量附带每场 6 人阵容"""
+
+        target_season = await self.resolve_season(season)
+        season_clause = "and fm.season = :season" if target_season else ""
+        place_clause = (
+            "and fmp.final_place = 1"
+            if place_filter == "win"
+            else "and fmp.final_place <= 3"
+            if place_filter == "top3"
+            else ""
+        )
+        params = {
+            "lord_name": lord_name,
+            "season": target_season,
+            "limit": page_size,
+            "offset": (page - 1) * page_size,
+        }
+
+        count_sql = f"""
+            select count(*)
+            from fact_match_player fmp
+            inner join fact_match fm on fm.match_id = fmp.match_id
+            where fmp.lord_name = :lord_name {season_clause} {place_clause}
+        """
+        total = int((await self.session.execute(text(count_sql), params)).scalar() or 0)
+
+        rows: list[dict] = []
+        if total > 0:
+            list_sql = f"""
+                select
+                    fm.match_id,
+                    fm.season,
+                    fm.match_date,
+                    fm.slot_hour,
+                    fm.banned_faction,
+                    fmp.final_place as place,
+                    fmp.player_name as player,
+                    fmp.lord_name as lord
+                from fact_match_player fmp
+                inner join fact_match fm on fm.match_id = fmp.match_id
+                where fmp.lord_name = :lord_name {season_clause} {place_clause}
+                order by fm.match_date desc, fm.slot_hour desc, fm.match_id desc, fmp.final_place asc
+                limit :limit offset :offset
+            """
+            result = await self.session.execute(text(list_sql), params)
+            raw_rows = result.mappings().fetchall()
+            match_ids = list(dict.fromkeys(str(row["match_id"]) for row in raw_rows))
+            players_map = await self._fetch_match_players_map(match_ids)
+
+            for row in raw_rows:
+                match_id = str(row["match_id"])
+                rows.append(
+                    {
+                        "match_id": match_id,
+                        "season": str(row["season"] or ""),
+                        "match_date": str(row["match_date"])
+                        if row["match_date"] is not None
+                        else "",
+                        "slot_hour": int(row["slot_hour"])
+                        if row["slot_hour"] is not None
+                        else 0,
+                        "banned_faction": row["banned_faction"] or "",
+                        "place": int(row["place"]),
+                        "player": str(row["player"]),
+                        "lord": str(row["lord"]),
+                        "players": players_map.get(match_id, []),
+                    }
+                )
+
+        return {
+            "lord": lord_name,
+            "season": target_season or "all",
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+            "has_more": page * page_size < total,
+            "rows": rows,
+        }
+
     async def list_matches(
         self,
         search: str = "",

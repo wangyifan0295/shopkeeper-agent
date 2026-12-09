@@ -163,3 +163,26 @@ async def get_lord_handler(
     if detail is None:
         raise HTTPException(status_code=404, detail="未找到该棋手")
     return detail
+
+
+@stats_router.get("/api/stats/lords/{lord_name}/matches")
+async def list_lord_matches_handler(
+    lord_name: str,
+    stats_repository: Annotated[DWStatsRepository, Depends(get_dw_stats_repository)],
+    season: SeasonQuery = "",
+    place_filter: Annotated[
+        Literal["all", "win", "top3"],
+        Query(description="名次筛选：all=全部 / win=仅吃鸡 / top3=前三"),
+    ] = "all",
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=50)] = 15,
+):
+    """分页返回指定棋手的历史出场对局及同场 6 人阵容，供棋手详情原地弹窗查看"""
+
+    return await stats_repository.list_lord_matches(
+        lord_name,
+        season=season,
+        place_filter=place_filter,
+        page=page,
+        page_size=page_size,
+    )

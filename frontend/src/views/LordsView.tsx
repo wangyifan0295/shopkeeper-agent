@@ -40,7 +40,7 @@ export function LordsView({ season, onSelectLord, headerExtra }: LordsViewProps)
   const [error, setError] = useState<string | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
   const [search, setSearch] = useState("");
-  const [sortBy, setSortBy] = useState<LordSortBy>("win_rate");
+  const [sortBy, setSortBy] = useState<LordSortBy>("matches");
   const [order, setOrder] = useState<SortOrder>("desc");
 
   useEffect(() => {
@@ -90,7 +90,7 @@ export function LordsView({ season, onSelectLord, headerExtra }: LordsViewProps)
     return sorted;
   }, [rows, search, sortBy, order]);
 
-  const activeSortLabel = SORTABLE_COLUMNS.find((col) => col.key === sortBy)?.label ?? "吃鸡率";
+  const activeSortLabel = SORTABLE_COLUMNS.find((col) => col.key === sortBy)?.label ?? "场次";
   const sortDirectionLabel = order === "desc" ? "从高到低" : "从低到高";
 
   const renderSortHeader = (column: (typeof SORTABLE_COLUMNS)[number]) => {
@@ -235,7 +235,7 @@ export function LordsView({ season, onSelectLord, headerExtra }: LordsViewProps)
           )}
 
           <p className="label mt-6 leading-5">
-            棋手即对局中可选的角色（数据表 dim_lord）；点击棋手名可查看擅长选手与全部出场对局。
+            棋手即对局中可选的角色（数据表 dim_lord）；点击棋手名可查看战绩详情、出场对局与擅长选手。
           </p>
         </div>
       </div>

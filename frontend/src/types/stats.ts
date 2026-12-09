@@ -88,7 +88,7 @@ export type PlayerDetail = PlayerStatRow & {
 /** 选手历史对局名次筛选 */
 export type PlayerMatchPlaceFilter = "all" | "win" | "top3";
 
-/** 选手历史对局单条（含同局 6 人完整阵容） */
+/** 选手/棋手历史对局单条（含同局 6 人完整阵容） */
 export type PlayerMatchRow = {
   match_id: string;
   season: string;
@@ -96,6 +96,7 @@ export type PlayerMatchRow = {
   slot_hour: number;
   banned_faction: string;
   place: number;
+  player?: string;
   lord: string;
   players: MatchPlayerRow[];
 };
@@ -103,6 +104,17 @@ export type PlayerMatchRow = {
 /** 选手历史对局分页响应 */
 export type PlayerMatchesPage = {
   player: string;
+  season: string;
+  total: number;
+  page: number;
+  page_size: number;
+  has_more: boolean;
+  rows: PlayerMatchRow[];
+};
+
+/** 棋手历史对局分页响应 */
+export type LordMatchesPage = {
+  lord: string;
   season: string;
   total: number;
   page: number;

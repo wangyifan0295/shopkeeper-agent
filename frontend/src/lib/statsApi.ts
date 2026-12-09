@@ -5,6 +5,7 @@
 import type {
   DashboardData,
   LordDetail,
+  LordMatchesPage,
   LordStatRow,
   MatchesPage,
   PlayerDetail,
@@ -98,6 +99,28 @@ export function fetchLords(season?: string): Promise<{ rows: LordStatRow[] }> {
 /** 拉取单个棋手的总指标和各选手使用明细 */
 export function fetchLordDetail(lord: string, season?: string): Promise<LordDetail> {
   return requestJson(withSeason(`${BASE_URL}/lords/${encodeURIComponent(lord)}`, season));
+}
+
+export type LordMatchesParams = {
+  lord: string;
+  season?: string;
+  placeFilter?: PlayerMatchPlaceFilter;
+  page?: number;
+  pageSize?: number;
+};
+
+/** 分页拉取单个棋手的历史出场对局及同局 6 人阵容 */
+export function fetchLordMatches(params: LordMatchesParams): Promise<LordMatchesPage> {
+  const query = new URLSearchParams();
+  if (params.season) query.set("season", params.season);
+  if (params.placeFilter && params.placeFilter !== "all") {
+    query.set("place_filter", params.placeFilter);
+  }
+  query.set("page", String(params.page ?? 1));
+  query.set("page_size", String(params.pageSize ?? 15));
+  return requestJson(
+    `${BASE_URL}/lords/${encodeURIComponent(params.lord)}/matches?${query.toString()}`,
+  );
 }
 
 /** 拉取指定赛季或全赛季概况 */
