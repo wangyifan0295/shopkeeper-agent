@@ -265,10 +265,11 @@ export function PlayerDetailDrawer({
   };
 
   return (
-    <div
-      className="drawer-backdrop fixed inset-0 z-[400] flex justify-end bg-black/55"
-      onClick={onClose}
-    >
+    <>
+      <div
+        className="drawer-backdrop fixed inset-0 z-[400] flex justify-end bg-black/55"
+        onClick={onClose}
+      >
       <section
         role="dialog"
         aria-modal="true"
@@ -679,16 +680,17 @@ export function PlayerDetailDrawer({
             </div>
           )}
         </div>
-      </section>
+        </section>
+      </div>
 
       {matchesFilter && (
         <PlayerMatchesModal
           player={player}
           season={season}
-          initialFilter={matchesFilter}
+          placeFilter={matchesFilter}
           onClose={() => setMatchesFilter(null)}
         />
       )}
-    </div>
+    </>
   );
 }
