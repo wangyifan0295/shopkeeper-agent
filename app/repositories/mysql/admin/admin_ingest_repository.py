@@ -338,14 +338,12 @@ class AdminIngestRepository:
                 seat["assigned_from"] = from_name
                 seat["player_name"] = to_name
                 seat["source"] = "manual"
-                warnings = [
+                # 人工改名/合并后的目标名视为已核实，与本场指认保持同一口径，不再补挂 new_player
+                seat["warnings"] = [
                     w
                     for w in seat.get("warnings", [])
                     if w not in NAME_RESOLUTION_WARNINGS
                 ]
-                if to_name not in known_players:
-                    warnings.append("new_player")
-                seat["warnings"] = warnings
                 changed = True
             if changed:
                 new_has_warning = sync_duplicate_warnings(seats)

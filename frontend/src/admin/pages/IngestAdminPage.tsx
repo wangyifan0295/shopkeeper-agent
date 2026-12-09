@@ -94,6 +94,28 @@ const WARNING_META: Record<SeatWarning, { label: string; hint: string }> = {
   },
 };
 
+/** 场次级警告：后端暂存在 seats[0].warnings，前端剥离到卡片顶栏展示，避免误标 1 号位 */
+const MATCH_LEVEL_WARNINGS: ReadonlySet<SeatWarning> = new Set([
+  "unknown_faction",
+  "no_season_window",
+]);
+
+/** 提取整场去重后的场次级警告 */
+function getMatchLevelWarnings(match: StagingMatch): SeatWarning[] {
+  const seen = new Set<SeatWarning>();
+  for (const seat of match.seats) {
+    for (const code of seat.warnings) {
+      if (MATCH_LEVEL_WARNINGS.has(code)) seen.add(code);
+    }
+  }
+  return [...seen];
+}
+
+/** 提取仅属于当前座位自身的警告（排除场次级警告） */
+function getSeatLevelWarnings(seat: StagingSeat): SeatWarning[] {
+  return seat.warnings.filter((code) => !MATCH_LEVEL_WARNINGS.has(code));
+}
+
 export function IngestAdminPage() {
   const { message, modal } = AntdApp.useApp();
   const [rows, setRows] = useState<StagingMatch[]>([]);
@@ -133,6 +155,10 @@ export function IngestAdminPage() {
         setStats(data.stats);
         setTotal(data.total);
         if (!silent) setSelected(new Set());
+        // 需核对等筛选下，当前页最后一条被处理移出后自动回退一页，避免停留在空页
+        if (data.rows.length === 0 && page > 1 && data.total > 0) {
+          setPage((prev) => Math.max(1, prev - 1));
+        }
       } catch (error) {
         message.error(error instanceof Error ? error.message : "待审列表加载失败");
       } finally {
@@ -236,8 +262,8 @@ export function IngestAdminPage() {
         player_name: playerName,
       });
       message.success(`已指认 ${seat.seat} 号位为 ${playerName}`);
-      // 静默刷新：只替换当前页数据，不切全屏 Spin，列表与滚动位置原地保留
-      void load({ silent: true });
+      // 等待静默刷新完成再关闭浮层：只替换当前页数据，不切全屏 Spin，列表与滚动位置原地保留
+      await load({ silent: true });
     } catch (error) {
       // 抛回给浮层：失败时保持浮层打开，方便管理员就地修正后重试
       message.error(error instanceof Error ? error.message : "指认失败");
@@ -353,6 +379,14 @@ export function IngestAdminPage() {
                       无禁用
                     </Text>
                   )}
+                  {getMatchLevelWarnings(match).map((code) => {
+                    const meta = WARNING_META[code];
+                    return (
+                      <Tooltip key={code} title={meta?.hint ?? code}>
+                        <Tag color="red">{meta?.label ?? code}</Tag>
+                      </Tooltip>
+                    );
+                  })}
                   {match.has_warning === 1 && (
                     <Badge count={countWarnings(match)} color="orange">
                       <Tag color="orange">需核对</Tag>
@@ -410,9 +444,12 @@ export function IngestAdminPage() {
   );
 }
 
-/** 一场对局内的警告座位总数（卡片标题徽章用） */
+/** 一场对局内的待处理项总数（含座位级警告座位数 + 场次级警告条数） */
 function countWarnings(match: StagingMatch): number {
-  return match.seats.filter((seat) => seat.warnings.length > 0).length;
+  const seatCount = match.seats.filter(
+    (seat) => getSeatLevelWarnings(seat).length > 0,
+  ).length;
+  return seatCount + getMatchLevelWarnings(match).length;
 }
 
 /**
@@ -440,8 +477,16 @@ function SeatCard({
       : seat.final_place <= 3
         ? "admin-seat-card--top3"
         : "admin-seat-card--bottom";
-  const hasWarning = seat.warnings.length > 0;
+  const seatWarnings = getSeatLevelWarnings(seat);
+  const hasWarning = seatWarnings.length > 0;
   const sourceMeta = SOURCE_META[seat.source] ?? SOURCE_META.kept;
+  const firstWarningLabel = hasWarning
+    ? (WARNING_META[seatWarnings[0]]?.label ?? seatWarnings[0])
+    : "";
+  const warningBadgeText =
+    seatWarnings.length > 1
+      ? `${firstWarningLabel} +${seatWarnings.length - 1}`
+      : firstWarningLabel;
 
   const card = (
     <div
@@ -461,16 +506,18 @@ function SeatCard({
       </Tooltip>
       {hasWarning && (
         <Tooltip
-          title={seat.warnings
-            .map((code) => WARNING_META[code])
-            .map((meta) => `${meta.label}：${meta.hint}`)
+          title={seatWarnings
+            .map((code) => {
+              const meta = WARNING_META[code];
+              return meta ? `${meta.label}：${meta.hint}` : code;
+            })
             .join("\n")}
         >
           <Tag
             color="orange"
             style={{ marginInlineEnd: 0, fontSize: 10, lineHeight: "16px", padding: "0 4px" }}
           >
-            {seat.warnings.length}警
+            {warningBadgeText}
           </Tag>
         </Tooltip>
       )}
