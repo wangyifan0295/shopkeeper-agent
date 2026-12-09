@@ -280,9 +280,27 @@ export function PlayersView({ season, onSelectPlayer, headerExtra }: PlayersView
                 </table>
               </div>
 
-              {/* 分页器：total 由服务端返回，翻页重新请求；跳页输入框直达任意页 */}
-              <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
-                <span className="num text-sm text-muted">每页 {data.page_size} 条</span>
+              {/* 分页底栏：展示当前排名区间与数字页码轨道 */}
+              <div className="well mt-4 flex flex-wrap items-center justify-between gap-3 px-4 py-2.5">
+                <div className="num flex items-center gap-2 text-xs text-muted">
+                  <span>
+                    显示{" "}
+                    <strong className="font-semibold text-ink">
+                      {data.total === 0 ? 0 : (data.page - 1) * data.page_size + 1}–
+                      {Math.min(data.total, (data.page - 1) * data.page_size + data.rows.length)}
+                    </strong>
+                  </span>
+                  <span className="text-rule" aria-hidden="true">
+                    /
+                  </span>
+                  <span>
+                    共 <strong className="font-semibold text-ink">{data.total}</strong> 位选手
+                  </span>
+                  <span className="hidden text-rule sm:inline" aria-hidden="true">
+                    ·
+                  </span>
+                  <span className="hidden sm:inline">每页 {data.page_size} 条</span>
+                </div>
                 <Pagination
                   page={data.page}
                   totalPages={totalPages}
